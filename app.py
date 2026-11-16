@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import os
+import sys
 import time
 import traceback
+from io import TextIOBase
 from pathlib import Path
 
 from engine.cache_env import app_root, apply_next_cache_env
@@ -12,6 +14,40 @@ from core.window_focus import focus_window_by_title
 
 
 APP_LAUNCH_STARTED_AT = time.perf_counter()
+
+
+class _NullWriter(TextIOBase):
+    """A safe sink for PyInstaller's windowed process streams.
+
+    The windowed bootloader intentionally sets ``sys.stdout`` and
+    ``sys.stderr`` to ``None``.  Some UI dependencies write a diagnostic while
+    they are imported, so the streams must be made file-like before the first
+    CustomTkinter import.
+    """
+
+    encoding = "utf-8"
+    errors = "replace"
+
+    def write(self, text: str) -> int:
+        return len(text or "")
+
+    def flush(self) -> None:
+        return None
+
+    def isatty(self) -> bool:
+        return False
+
+
+def _ensure_stdio() -> None:
+    """Restore file-like stdout/stderr before importing the UI stack."""
+    for stream_name in ("stdout", "stderr"):
+        if getattr(sys, stream_name, None) is not None:
+            continue
+        fallback = getattr(sys, f"__{stream_name}__", None)
+        setattr(sys, stream_name, fallback if fallback is not None else _NullWriter())
+
+
+_ensure_stdio()
 
 
 def main() -> None:
