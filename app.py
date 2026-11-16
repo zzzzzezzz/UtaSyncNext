@@ -8,6 +8,8 @@ import traceback
 from io import TextIOBase
 from pathlib import Path
 
+from tkinter import TclError
+
 from engine.cache_env import app_root, apply_next_cache_env
 from core.instance_lock import SingleInstanceLock
 from core.window_focus import focus_window_by_title
@@ -89,7 +91,15 @@ def main() -> None:
             # Package probes use this to exercise the real manager import and
             # window-creation path without driving synthetic mouse events.
             app.after(900, app._open_engine_manager)
-        app.mainloop()
+        try:
+            app.mainloop()
+        except TclError as exc:
+            # CustomTkinter can schedule a title-bar refresh at the same time
+            # the user closes the root window.  Tk then reports that the wm
+            # command belongs to a destroyed application; this is a normal
+            # shutdown race, not a launcher failure.
+            if "application has been destroyed" not in str(exc):
+                raise
     finally:
         instance_lock.release()
 
