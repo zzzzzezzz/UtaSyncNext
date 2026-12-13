@@ -52,3 +52,6 @@ launcher_crash.log
 
 # Local performance history is runtime state, not source.
 performance/
+
+# Local scratch output from ad-hoc debugging runs.
+tmp_cmd_test/
