@@ -20,8 +20,9 @@ def main() -> int:
         (4, 8, "Sound Hodori 사운드 호돌이 サウンドゥ ホドリ"),
         (8, 12, "Instagram & Twitter フォロワー スタートルール"),
         (12, 16, "https://www.instagram.com.twitter.com.jp"),
-        (16, 20, "Instagram の話をしたい"),
-        (20, 24, "Twitter で告知した"),
+        (16, 20, "https://www.instagram.com.kr フラーグトルトルトルト"),
+        (20, 24, "Instagram の話をしたい"),
+        (24, 28, "Twitter で告知した"),
     ]
     with tempfile.TemporaryDirectory(prefix="utasyncnext-watermark-cleanup-") as temp_dir:
         path = Path(temp_dir) / "source.srt"
@@ -33,7 +34,7 @@ def main() -> int:
                 "end": float(end),
                 "text": text,
                 "avg_logprob": -0.25,
-                "no_speech_prob": 0.82 if index in {2, 3, 4} else 0.05,
+                "no_speech_prob": 0.82 if index in {2, 3, 4, 5} else 0.05,
                 "compression_ratio": 1.1,
             }
             for index, (start, end, text) in enumerate(rows, start=1)
@@ -42,8 +43,9 @@ def main() -> int:
         diagnostic["opening_cleanup"] = {"policy": "fixture", "removed_count": 1}
         result = apply_watermark_hallucination_cleanup(path, diagnostic)
         text = path.read_text(encoding="utf-8")
-        _require(result.changed and result.removed_count == 3, "expected only watermark cues to be removed")
+        _require(result.changed and result.removed_count == 4, "expected only watermark cues to be removed")
         _require("Sound Hodori" not in text and "フォロワー" not in text and "instagram.com.twitter" not in text, "watermark survived")
+        _require("instagram.com.kr" not in text, "high-no-speech social URL survived")
         _require("Instagram の話をしたい" in text and "Twitter で告知した" in text, "ordinary social mentions must remain")
         _require("歌詞はそのまま残す\n歌词原样保留" in text, "bilingual line break must remain")
         saved = json.loads(path.with_name("source_识别诊断.json").read_text(encoding="utf-8"))

@@ -8,11 +8,19 @@ from typing import Any
 from core.asr_diagnostics import write_asr_diagnostics
 
 
-WATERMARK_HALLUCINATION_CLEANUP_POLICY = "watermark-cluster-cleanup-v1"
+WATERMARK_HALLUCINATION_CLEANUP_POLICY = "watermark-cluster-cleanup-v2"
 _SOUND_HODORI_RE = re.compile(r"sound\s*hodori", re.IGNORECASE)
+_SOUND_HODORI_VARIANT_RE = re.compile(
+    r"(?:サウンドゥ\s*ホドリ|사운드\s*호돌이)",
+    re.IGNORECASE,
+)
 _SOCIAL_RE = re.compile(r"instagram.*twitter|twitter.*instagram", re.IGNORECASE | re.DOTALL)
 _SOCIAL_FOLLOW_RE = re.compile(r"(?:フォロワー|フォロー|follow|スター[トト]?ル)", re.IGNORECASE)
 _BROKEN_URL_RE = re.compile(r"(?:https?://|www\.).*(?:instagram).*?(?:twitter)|(?:twitter).*?(?:instagram)", re.IGNORECASE)
+_SOCIAL_URL_RE = re.compile(
+    r"(?:https?://|www\.)\S*(?:instagram|twitter|tiktok|youtube|facebook|x\.com)\b",
+    re.IGNORECASE,
+)
 _SRT_BLOCK_RE = re.compile(
     r"^\s*(\d+)\s*\r?\n"
     r"(\d{2}:\d{2}:\d{2},\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2},\d{3})\s*\r?\n"
@@ -33,7 +41,7 @@ def apply_watermark_hallucination_cleanup(
 ) -> WatermarkCleanupResult:
     """Remove only a narrow family of known Whisper watermark hallucinations."""
     rows = _read_srt_blocks(srt_path)
-    candidates = _select_candidates(rows)
+    candidates = _select_candidates(rows, diagnostic_report)
     if not candidates:
         return WatermarkCleanupResult(False, reason="未命中已知水印式误识别")
 
@@ -133,15 +141,22 @@ def _normalize_text(value: str) -> str:
     return re.sub(r"[\W_]+", "", value, flags=re.UNICODE).casefold()
 
 
-def _select_candidates(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _select_candidates(
+    rows: list[dict[str, Any]],
+    diagnostic_report: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     selected: list[dict[str, Any]] = []
     for row in rows:
         text = str(row.get("text") or "")
-        if _SOUND_HODORI_RE.search(text):
+        if _SOUND_HODORI_RE.search(text) or _SOUND_HODORI_VARIANT_RE.search(text):
             selected.append({**row, "watermark_cleanup_reason": "已知 Sound Hodori 水印式误识别"})
             continue
         if _is_malformed_social_pair(text):
             selected.append({**row, "watermark_cleanup_reason": "异常 Instagram/Twitter 水印式误识别"})
+            continue
+        evidence = _matching_diagnostic_row(row, diagnostic_report)
+        if _is_high_noise_social_url(text, evidence):
+            selected.append({**row, "watermark_cleanup_reason": "高无声概率下的社交平台 URL 水印式误识别"})
     return selected
 
 
@@ -149,6 +164,59 @@ def _is_malformed_social_pair(text: str) -> bool:
     if not _SOCIAL_RE.search(text):
         return False
     return bool(_SOCIAL_FOLLOW_RE.search(text) or _BROKEN_URL_RE.search(text))
+
+
+def _matching_diagnostic_row(
+    row: dict[str, Any],
+    diagnostic_report: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    if not isinstance(diagnostic_report, dict):
+        return None
+    evidence_rows = diagnostic_report.get("segments")
+    if not isinstance(evidence_rows, list):
+        return None
+    row_start = float(row.get("start") or 0.0)
+    row_end = float(row.get("end") or 0.0)
+    row_text = _normalize_text(str(row.get("text") or ""))
+    best: tuple[float, dict[str, Any]] | None = None
+    for evidence in evidence_rows:
+        if not isinstance(evidence, dict):
+            continue
+        start = float(evidence.get("start") or 0.0)
+        end = float(evidence.get("end") or 0.0)
+        text = _normalize_text(str(evidence.get("text") or ""))
+        if abs(start - row_start) > 0.1 or abs(end - row_end) > 0.1:
+            continue
+        if row_text and text and row_text not in text and text not in row_text:
+            continue
+        distance = abs(start - row_start) + abs(end - row_end)
+        if best is None or distance < best[0]:
+            best = (distance, evidence)
+    return best[1] if best is not None else None
+
+
+def _is_high_noise_social_url(text: str, evidence: dict[str, Any] | None) -> bool:
+    """Suppress only URL-shaped social hallucinations with full ASR evidence.
+
+    A normal interview sentence mentioning a social site remains untouched when
+    there is no high no-speech signal. Cached/basic diagnostics also remain
+    untouched because they do not carry enough evidence for safe suppression.
+    """
+    if not _SOCIAL_URL_RE.search(text) or not isinstance(evidence, dict):
+        return False
+    try:
+        no_speech_prob = float(evidence.get("no_speech_prob"))
+    except (TypeError, ValueError):
+        return False
+    if no_speech_prob < 0.75:
+        return False
+    try:
+        compression_ratio = float(evidence.get("compression_ratio") or 0.0)
+    except (TypeError, ValueError):
+        compression_ratio = 0.0
+    # A URL plus a repetitive tail is the characteristic failure observed in
+    # Live music runs. A high no-speech score alone is enough for a bare URL.
+    return compression_ratio >= 1.35 or len(_normalize_text(text)) >= 24
 
 
 def _write_srt(path: Path, rows: list[dict[str, Any]]) -> None:

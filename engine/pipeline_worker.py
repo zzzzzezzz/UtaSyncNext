@@ -102,6 +102,7 @@ def build_pipeline_preview(payload: dict[str, object] | None = None) -> dict[str
     preview: dict[str, object] = {
         "ok": False,
         "lines": [],
+        "reference_lyrics_present": False,
         "asr_cache_hit": False,
         "translation_cache_hit": False,
         "translation_partial_cache_batches": 0,
@@ -129,6 +130,7 @@ def build_pipeline_preview(payload: dict[str, object] | None = None) -> dict[str
     api_model = str(settings.get("api_model") or "").strip() or "deepseek-ai/DeepSeek-V3"
     ass_enabled = str(settings.get("ass_preset")) != "不生成 (仅SRT)"
     lyrics_text = "" if "留空" in raw_lyrics else raw_lyrics
+    preview["reference_lyrics_present"] = bool(lyrics_text.strip())
 
     preview["will_call_api"] = bool(api_key)
     preview["will_run_demucs"] = not skip_demucs
@@ -146,6 +148,8 @@ def build_pipeline_preview(payload: dict[str, object] | None = None) -> dict[str
     lines.append(f"🧰 外部依赖: {ffmpeg_status_text(ffmpeg_paths)}")
     lines.append("🎸 Demucs: 将跳过，优先快速出轴。" if skip_demucs else "🎸 Demucs: 将启用高质量人声分离，首次会很慢。")
     lines.append(f"⚡ 硬件: {whisper_hardware_note(hardware_profile)}")
+    if lyrics_text.strip():
+        lines.append("📝 参考歌词: 用于校验缺轴和翻译，不会强制替换首次识别文本。")
     if not skip_demucs:
         mode_label = {"low": "保守分离", "medium": "均衡分离", "high": "快速分离"}[hardware_mode]
         lines.append(f"🎛 人声分离算力: {mode_label}（{hardware_reason}）。")
@@ -276,6 +280,8 @@ def run_pipeline_worker(msg_queue: Queue, cancel_event: Event, payload: dict[str
             "demucs_skipped": skip_demucs,
             "output_mode": output_mode,
             "translation_requested": bool(api_key),
+            "reference_lyrics_present": bool(lyrics_text.strip()),
+            "reference_lyrics_role": "校验缺轴与翻译，不强制替换首次识别文本",
             "api_model": api_model if api_key else "",
             "ass_enabled": ass_enabled,
             "asr_cache_hit": False,
@@ -357,6 +363,8 @@ def run_pipeline_worker(msg_queue: Queue, cancel_event: Event, payload: dict[str
                 hardware_reason=hardware_reason,
             )
         )
+        if lyrics_text.strip():
+            print("📝 [参考歌词] 用于校验缺轴和翻译，不会强制替换首次识别文本。")
         print(f"🖥 [硬件预检] {whisper_hardware_note(hardware_profile)}")
         if not skip_demucs:
             _ensure_demucs_weights_available()
@@ -1080,7 +1088,7 @@ def _build_asr_cache_hash(
         "subtitle_timing_policy": "full_window_reflow_and_conservative_filter_v2",
         "music_vad_policy": "disabled_for_live_music_v1",
         "opening_cleanup_policy": "lyrics-anchored-opening-cleanup-v2",
-        "watermark_cleanup_policy": "watermark-cluster-cleanup-v1",
+        "watermark_cleanup_policy": "watermark-cluster-cleanup-v2",
     }
     profile = str(getattr(layout_policy, "profile", ""))
     if profile in {"square_safe", "portrait_safe"}:
@@ -1123,7 +1131,7 @@ def _build_legacy_asr_cache_hash(
         "subtitle_timing_policy": "full_window_reflow_and_conservative_filter_v2",
         "opening_cleanup_policy": "lyrics-anchored-opening-cleanup-v2",
         "opening_cleanup_lyrics": reference_lyrics,
-        "watermark_cleanup_policy": "watermark-cluster-cleanup-v1",
+        "watermark_cleanup_policy": "watermark-cluster-cleanup-v2",
     }
     if reference_lyrics:
         payload["lyric_gap_rescan_policy"] = "lyrics-gap-word-alignment-preview-v1"
