@@ -123,6 +123,8 @@ class MainWindow(DnDWindow):
             "clear_cache": self.clear_cache_placeholder,
             "open_output_dir": self.open_output_dir,
             "review_subtitles": self.open_subtitle_reviewer,
+            "revalidate_subtitles": self.open_subtitle_revalidation,
+            "apply_review_edits": self.apply_review_edits,
             "copy_output_srt": lambda: self.copy_output_path("srt"),
             "copy_output_ass": lambda: self.copy_output_path("ass"),
             "copy_output_log": lambda: self.copy_output_path("log"),
@@ -308,6 +310,12 @@ class MainWindow(DnDWindow):
     def open_subtitle_reviewer(self) -> None:
         self.output_actions.open_subtitle_reviewer()
 
+    def open_subtitle_revalidation(self) -> None:
+        self.output_actions.open_subtitle_revalidation()
+
+    def apply_review_edits(self) -> None:
+        self.output_actions.apply_review_edits()
+
     def _refresh_existing_outputs(self) -> None:
         self.output_actions.refresh_existing_outputs()
 
@@ -418,6 +426,11 @@ class MainWindow(DnDWindow):
             return
 
         self._refresh_existing_outputs()
+        ass_notes = list(getattr(self.output_actions, "ass_notes", []))
+        if ass_notes:
+            self.append_log(
+                "\n⚠️ [压制] 字幕选择提示：\n" + "".join(f"   - {note}\n" for note in ass_notes)
+            )
         ass_path = self.last_outputs.get("ass", "")
         output_dir = self.last_outputs.get("output_dir", "")
         if not ass_path or not os.path.exists(ass_path):
@@ -439,11 +452,14 @@ class MainWindow(DnDWindow):
             if hires_enabled
             else "MP4 + AAC"
         )
-        if not messagebox.askyesno(
-            "启动硬字幕压制",
-            f"将使用 FFmpeg 把 ASS 特效字幕永久压入视频画面。\n\n输出模式：{target_type}\n字幕：{os.path.basename(ass_path)}\n\n压制会占用一定 CPU/GPU，但已使用低优先级子进程。\n是否开始？",
-            parent=self,
-        ):
+        prompt = (
+            "将使用 FFmpeg 把 ASS 特效字幕永久压入视频画面。\n\n"
+            f"输出模式：{target_type}\n字幕：{os.path.basename(ass_path)}\n"
+        )
+        if ass_notes:
+            prompt += "\n注意：" + "；".join(ass_notes) + "\n"
+        prompt += "\n压制会占用一定 CPU/GPU，但已使用低优先级子进程。\n是否开始？"
+        if not messagebox.askyesno("启动硬字幕压制", prompt, parent=self):
             return
 
         self.burn_cancel_event = threading.Event()

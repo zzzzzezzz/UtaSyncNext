@@ -40,7 +40,22 @@ SOURCE_ALIASES = {
 QUICK_IMPORTS = ["customtkinter", "huggingface_hub", "openai", "httpx"]
 ENGINE_IMPORTS = ["faster_whisper"]
 LEGACY_PATTERNS = ["_load_v3", "spec_from_file_location", "Cannot load V3", "importlib.util"]
-SCAN_SKIP_DIRS = {".venv", ".engine", ".wheelhouse", "__pycache__", "models_faster", "output", "smoke_media", "test_logs"}
+SCAN_SKIP_DIRS = {
+    ".git",
+    ".venv",
+    ".engine",
+    ".cache",
+    ".wheelhouse",
+    ".safety",
+    "__pycache__",
+    "build",
+    "dist",
+    "models_faster",
+    "output",
+    "smoke_media",
+    "test_logs",
+    "test_workspace",
+}
 
 # Check names disabled for this run. A CI checkout has neither the installed
 # engine nor the fonts/ folder that some checks render with, so the workflow
@@ -110,6 +125,7 @@ def main() -> int:
     _run_script(results, "task-recovery", ["tools/smoke_task_recovery.py"])
     _run_script(results, "production-stability", ["tools/smoke_production_stability.py"])
     _run_script(results, "subtitle-reviewer", ["tools/smoke_subtitle_reviewer.py"])
+    _run_script(results, "subtitle-revalidation", ["tools/smoke_subtitle_revalidation.py"])
     _run_script(results, "hardware-profile", ["tools/smoke_hardware_profile.py"])
     _run_script(results, "network-proxy", ["tools/smoke_network_proxy.py"])
     _run_script(results, "performance-metrics", ["tools/smoke_performance_metrics.py"])

@@ -72,6 +72,21 @@ python tools/verify_next_stack.py --profile health --skip network-proxy,preset-c
 .\.venv\Scripts\python.exe tools\subtitle_reviewer.py --media "E:\path\sample.mp3" --source-srt "E:\path\source.srt" --translated-srt "E:\path\translated.srt"
 ```
 
+字幕二次校验的本地 smoke 覆盖 SRT/ASS/TSV 角色识别、ASR 连续证据聚合、缓存与 API trace、风险排序、过期校对表拒绝、安全修订副本、字符级差异、CLI `scan/apply`、`--open-report` 和 UI 报告目录：
+
+```powershell
+.\.venv\Scripts\python.exe tools\smoke_subtitle_revalidation.py
+```
+
+该 smoke 已注册到 `verify_next_stack --profile health` 的 `subtitle-revalidation` 项。手工验收 CLI 时可直接运行：
+
+```powershell
+.\.venv\Scripts\python.exe tools\subtitle_revalidate.py scan --input "output\任务名\subtitles\任务名_极致打轴_双语字幕.srt" --source "output\任务名\subtitles\任务名_极致打轴.srt" --open-report
+.\.venv\Scripts\python.exe tools\subtitle_revalidate.py apply --input "output\任务名\subtitles\任务名_极致打轴_双语字幕.srt" --edits "output\任务名\review\任务名_极致打轴_双语字幕_校对表_<revision>.tsv" --source "output\任务名\subtitles\任务名_极致打轴.srt" --open-report
+```
+
+`scan` 与 `apply` 都不修改输入文件；`apply` 的校对版和对比报告仍写入 `review/`。如果要验证真实任务，核对源字幕、ASS、翻译缓存和识别诊断在操作前后的 SHA-256 或修改时间不变。
+
 ## 发布验收的分级
 
 缓存正确性、编译、核心 smoke、密钥扫描、V3 边界和打包后的关闭探针属于发布前闸门；真实 API、干净环境首启、另一台机器的成品验证属于有条件的 P1；长视频、Demucs 耐久、真实 Intel/AMD 编码和长期性能基线属于 P2。具体成本和判断见 [`PERFORMANCE_TESTING.md`](PERFORMANCE_TESTING.md)。
