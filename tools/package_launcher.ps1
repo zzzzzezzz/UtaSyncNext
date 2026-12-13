@@ -12,18 +12,7 @@ $distRoot = Join-Path $nextRoot "dist"
 $isolatedRoot = Join-Path $buildRoot "launcher_source"
 $specPath = Join-Path $isolatedRoot "packaging\launcher.spec"
 $cacheRoot = Join-Path $nextRoot ".cache"
-$runtimeBackupRoot = Join-Path $buildRoot "dist_runtime_backup"
-$runtimeStateNames = @(
-    ".engine",
-    "models_faster",
-    "output",
-    ".cache",
-    "performance",
-    "fonts",
-    "user_settings.json"
-    "user_presets.json",
-    "user_font_pairs.json"
-)
+$stagingDistRoot = Join-Path $buildRoot "launcher_dist"
 
 function Set-NextBuildCacheEnv {
     $hfHome = Join-Path $cacheRoot "huggingface"
@@ -38,49 +27,55 @@ function Set-NextBuildCacheEnv {
     $env:HF_HUB_DISABLE_XET = "1"
 }
 
-function Backup-DistRuntimeState {
-    if (Test-Path -LiteralPath $runtimeBackupRoot) {
-        Remove-Item -LiteralPath $runtimeBackupRoot -Recurse -Force
-    }
-    New-Item -ItemType Directory -Path $runtimeBackupRoot -Force | Out-Null
+function Install-LauncherPayload {
+    param(
+        [string]$Source,
+        [string]$Target
+    )
 
-    $distAppRoot = Join-Path $distRoot "UtaSyncNext"
-    foreach ($name in $runtimeStateNames) {
-        $source = Join-Path $distAppRoot $name
-        if (-not (Test-Path -LiteralPath $source)) {
-            continue
-        }
-        Move-Item -LiteralPath $source -Destination (Join-Path $runtimeBackupRoot $name) -Force
-        Write-Host "Backed up packaged runtime state: dist\UtaSyncNext\$name"
+    if (-not (Test-Path -LiteralPath (Join-Path $Source "UtaSyncNext.exe"))) {
+        throw "PyInstaller output is missing UtaSyncNext.exe: $Source"
     }
+
+    Assert-TargetNotRunning -Target $Target
+    New-Item -ItemType Directory -Path $Target -Force | Out-Null
+    $targetInternal = Join-Path $Target "_internal"
+    $stagedInternal = Join-Path $Target "_internal.new"
+    if (Test-Path -LiteralPath $stagedInternal) {
+        Remove-Item -LiteralPath $stagedInternal -Recurse -Force
+    }
+
+    try {
+        Copy-Item -LiteralPath (Join-Path $Source "_internal") -Destination $stagedInternal -Recurse -Force -ErrorAction Stop
+        if (Test-Path -LiteralPath $targetInternal) {
+            Remove-Item -LiteralPath $targetInternal -Recurse -Force -ErrorAction Stop
+        }
+        Move-Item -LiteralPath $stagedInternal -Destination $targetInternal -Force -ErrorAction Stop
+    }
+    catch {
+        throw "Cannot replace dist\UtaSyncNext\_internal. Close any running UtaSyncNext instance and rerun.`nUnderlying error: $($_.Exception.Message)"
+    }
+
+    try {
+        Copy-Item -LiteralPath (Join-Path $Source "UtaSyncNext.exe") -Destination $Target -Force -ErrorAction Stop
+    }
+    catch {
+        throw "Cannot replace dist\UtaSyncNext\UtaSyncNext.exe. Close any running UtaSyncNext instance and rerun.`nUnderlying error: $($_.Exception.Message)"
+    }
+
+    Write-Host "Installed launcher payload into dist\UtaSyncNext (runtime folders untouched)."
 }
 
-function Restore-DistRuntimeState {
-    if (-not (Test-Path -LiteralPath $runtimeBackupRoot)) {
-        return
-    }
+function Assert-TargetNotRunning {
+    param([string]$Target)
 
-    $distAppRoot = Join-Path $distRoot "UtaSyncNext"
-    $blocked = @()
-    foreach ($name in $runtimeStateNames) {
-        $backup = Join-Path $runtimeBackupRoot $name
-        if (-not (Test-Path -LiteralPath $backup)) {
-            continue
-        }
-        $target = Join-Path $distAppRoot $name
-        if (Test-Path -LiteralPath $target) {
-            $blocked += $name
-            continue
-        }
-        Move-Item -LiteralPath $backup -Destination $target -Force
-        Write-Host "Restored packaged runtime state: dist\UtaSyncNext\$name"
+    $targetExe = Join-Path $Target "UtaSyncNext.exe"
+    $running = @(Get-Process -Name "UtaSyncNext" -ErrorAction SilentlyContinue |
+        Where-Object { -not $_.Path -or $_.Path -eq $targetExe })
+    if ($running.Count -gt 0) {
+        $ids = ($running | ForEach-Object { $_.Id }) -join ", "
+        throw "UtaSyncNext is running (process id: $ids) and may hold launcher files. Close it and rerun the packaging script."
     }
-
-    if ($blocked.Count -gt 0) {
-        throw "Cannot restore packaged runtime state: unexpected build paths $($blocked -join ', '). Backups kept in $runtimeBackupRoot"
-    }
-
-    Remove-Item -LiteralPath $runtimeBackupRoot -Recurse -Force
 }
 
 function Reset-IsolatedLauncherSource {
@@ -108,6 +103,7 @@ function Reset-IsolatedLauncherSource {
     Copy-Item -LiteralPath (Join-Path $nextRoot "packaging\assets\utasync.ico") -Destination (Join-Path $isolatedRoot "assets\utasync.ico") -Force
     Copy-Item -LiteralPath (Join-Path $nextRoot "tools\__init__.py") -Destination (Join-Path $isolatedRoot "tools\__init__.py") -Force
     Copy-Item -LiteralPath (Join-Path $nextRoot "tools\subtitle_reviewer.py") -Destination (Join-Path $isolatedRoot "tools\subtitle_reviewer.py") -Force
+    Copy-Item -LiteralPath (Join-Path $nextRoot "tools\subtitle_revalidate.py") -Destination (Join-Path $isolatedRoot "tools\subtitle_revalidate.py") -Force
 
     Get-ChildItem -LiteralPath $isolatedRoot -Recurse -Directory -Filter "__pycache__" |
         Remove-Item -Recurse -Force
@@ -144,24 +140,29 @@ if ($Clean) {
 }
 
 Write-Host "Building lightweight UtaSyncNext Launcher..."
+Assert-TargetNotRunning -Target (Join-Path $distRoot "UtaSyncNext")
 Set-NextBuildCacheEnv
 Reset-IsolatedLauncherSource
 Write-Host "Spec: $specPath"
+if (Test-Path -LiteralPath $stagingDistRoot) {
+    Remove-Item -LiteralPath $stagingDistRoot -Recurse -Force
+}
+
 $buildExitCode = 1
 try {
-    Backup-DistRuntimeState
     Set-Location $isolatedRoot
-    & $pythonExe -m PyInstaller @pyiArgs "--distpath" $distRoot "--workpath" (Join-Path $buildRoot "launcher")
+    & $pythonExe -m PyInstaller @pyiArgs "--distpath" $stagingDistRoot "--workpath" (Join-Path $buildRoot "launcher")
     $buildExitCode = $LASTEXITCODE
 }
 finally {
     Set-Location $nextRoot
-    Restore-DistRuntimeState
 }
 
 if ($buildExitCode -ne 0) {
     throw "PyInstaller build failed with exit code $buildExitCode."
 }
+
+Install-LauncherPayload -Source (Join-Path $stagingDistRoot "UtaSyncNext") -Target (Join-Path $distRoot "UtaSyncNext")
 
 Write-Host ""
 Write-Host "Launcher build complete:"

@@ -91,9 +91,9 @@ def audit_dist(dist: Path) -> AuditResult:
             relative = path.relative_to(dist)
         except ValueError:
             relative = Path()
-        # package_launcher.ps1 deliberately restores user/runtime state after
-        # building so a local packaged run can resume. Those roots are not
-        # part of the launcher payload and must not make the audit fail.
+        # package_launcher.ps1 only replaces the launcher payload and leaves
+        # user/runtime state in place, so those roots sit next to the payload
+        # but are not part of it and must not make the audit fail.
         if relative.parts and relative.parts[0].lower() in EXTERNAL_RUNTIME_NAMES:
             if len(relative.parts) == 1 and _is_reparse_point(path):
                 external_links.append(path)
