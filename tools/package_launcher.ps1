@@ -103,7 +103,6 @@ function Reset-IsolatedLauncherSource {
     Copy-Item -LiteralPath (Join-Path $nextRoot "packaging\assets\utasync.ico") -Destination (Join-Path $isolatedRoot "assets\utasync.ico") -Force
     Copy-Item -LiteralPath (Join-Path $nextRoot "tools\__init__.py") -Destination (Join-Path $isolatedRoot "tools\__init__.py") -Force
     Copy-Item -LiteralPath (Join-Path $nextRoot "tools\subtitle_reviewer.py") -Destination (Join-Path $isolatedRoot "tools\subtitle_reviewer.py") -Force
-    Copy-Item -LiteralPath (Join-Path $nextRoot "tools\subtitle_revalidate.py") -Destination (Join-Path $isolatedRoot "tools\subtitle_revalidate.py") -Force
 
     Get-ChildItem -LiteralPath $isolatedRoot -Recurse -Directory -Filter "__pycache__" |
         Remove-Item -Recurse -Force

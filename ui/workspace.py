@@ -251,11 +251,9 @@ class WorkspacePanel(ctk.CTkFrame):
         self.output_label.grid(row=0, column=1, padx=(0, 12), pady=12, sticky="ew")
 
         button_frame = ctk.CTkFrame(self.output_bar, fg_color="transparent")
-        button_frame.grid(row=1, column=0, columnspan=3, padx=(16, 12), pady=(0, 10), sticky="e")
+        button_frame.grid(row=0, column=2, padx=(0, 12), pady=10, sticky="e")
 
         self.review_output_btn = self._output_button(button_frame, "听轴校对", "review_subtitles")
-        self.revalidate_output_btn = self._output_button(button_frame, "二次校验", "revalidate_subtitles")
-        self.apply_review_btn = self._output_button(button_frame, "应用修订", "apply_review_edits")
         self.open_output_btn = self._output_button(button_frame, "打开目录", "open_output_dir")
         self.copy_srt_btn = self._output_button(button_frame, "复制 SRT", "copy_output_srt")
         self.copy_ass_btn = self._output_button(button_frame, "复制 ASS", "copy_output_ass")
@@ -294,10 +292,7 @@ class WorkspacePanel(ctk.CTkFrame):
             callback()
 
     def _set_output_buttons(self, has_dir: bool, has_srt: bool, has_ass: bool, has_log: bool) -> None:
-        has_subtitle = has_srt or has_ass
-        self.review_output_btn.configure(state="normal" if has_subtitle else "disabled")
-        self.revalidate_output_btn.configure(state="normal" if has_subtitle else "disabled")
-        self.apply_review_btn.configure(state="normal" if has_subtitle else "disabled")
+        self.review_output_btn.configure(state="normal" if has_srt else "disabled")
         self.open_output_btn.configure(state="normal" if has_dir else "disabled")
         self.copy_srt_btn.configure(state="normal" if has_srt else "disabled")
         self.copy_ass_btn.configure(state="normal" if has_ass else "disabled")

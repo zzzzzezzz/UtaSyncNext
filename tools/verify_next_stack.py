@@ -125,7 +125,6 @@ def main() -> int:
     _run_script(results, "task-recovery", ["tools/smoke_task_recovery.py"])
     _run_script(results, "production-stability", ["tools/smoke_production_stability.py"])
     _run_script(results, "subtitle-reviewer", ["tools/smoke_subtitle_reviewer.py"])
-    _run_script(results, "subtitle-revalidation", ["tools/smoke_subtitle_revalidation.py"])
     _run_script(results, "hardware-profile", ["tools/smoke_hardware_profile.py"])
     _run_script(results, "network-proxy", ["tools/smoke_network_proxy.py"])
     _run_script(results, "performance-metrics", ["tools/smoke_performance_metrics.py"])

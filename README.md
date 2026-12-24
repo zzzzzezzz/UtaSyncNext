@@ -54,31 +54,6 @@ powershell -ExecutionPolicy Bypass -File tools\bootstrap_venv.ps1 -Engine
 
 `health` 仍会运行大量本地 smoke、Tk 预览和回归检查；它不是只检查 Python 包的秒级检查。它跳过双语/纯中文假 API translator smoke 和 UI import 检查，后两项由 `quick` 补充。详见 [`TEST_PLAN.md`](TEST_PLAN.md) 和 [`docs/TESTING.md`](docs/TESTING.md)。
 
-## 字幕二次校验
-
-界面输出栏的“二次校验”会读取当前双语 SRT、原文 SRT，以及可自动发现的识别诊断、翻译缓存和 API trace，在 `output/<任务名>/review/` 生成按 P0-P3 排序的可疑行 TSV、HTML 和 JSON。扫描只读，不会改写成品字幕、ASS、缓存或压制输入。
-
-需要命令行处理时：
-
-```powershell
-.\.venv\Scripts\python.exe tools\subtitle_revalidate.py scan `
-  --input "output\任务名\subtitles\任务名_极致打轴_双语字幕.srt" `
-  --source "output\任务名\subtitles\任务名_极致打轴.srt" `
-  --open-report
-```
-
-编辑生成的 `*_校对表_*.tsv` 中 `new_text`、`reason_code`、`reason` 等列，保留 `old_text` 作为并发修改校验，再生成独立校对副本和前后对比：
-
-```powershell
-.\.venv\Scripts\python.exe tools\subtitle_revalidate.py apply `
-  --input "output\任务名\subtitles\任务名_极致打轴_双语字幕.srt" `
-  --edits "output\任务名\review\任务名_极致打轴_双语字幕_校对表_<revision>.tsv" `
-  --source "output\任务名\subtitles\任务名_极致打轴.srt" `
-  --open-report
-```
-
-`apply` 只生成 `*_校对版_<revision>.<ext>` 和修改对比 TSV/HTML，不提供原地覆盖选项。产物说明见 [`docs/OUTPUT_FILES.md`](docs/OUTPUT_FILES.md)。
-
 ## 当前能力
 
 - 导入视频、音频和参考歌词，支持文件选择及拖拽。
@@ -86,7 +61,6 @@ powershell -ExecutionPolicy Bypass -File tools\bootstrap_venv.ps1 -Engine
 - 可选 OpenAI 兼容接口翻译，支持中日双语或纯中文字幕。
 - SRT、ASS 花字、缓存复用、错误日志和恢复报告。
 - ASS 预览、字体导入/搭配、预设编辑、字幕浏览器校对。
-- 字幕二次校验：聚合 ASR、翻译与格式风险，生成可编辑校对表、安全修订副本和字符级改动对比。
 - FFmpeg 硬字幕压制：按 `h264_nvenc`、`h264_qsv`、`h264_amf`、`libx264` 的顺序逐个尝试，前三个用不了就落到 CPU 软压。
 - 轻量 Launcher 与 `.engine`、`models_faster` 分离，模型不随 Launcher 打包。
 

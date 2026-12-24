@@ -16,7 +16,6 @@ class OutputActionRunner:
     def __init__(self, host: Any) -> None:
         self.host = host
         self._review_handles: list[Any] = []
-        self.ass_notes: list[str] = []
 
     def set_last_outputs(self, artifacts: dict[str, object]) -> None:
         self.host.last_outputs = {key: str(value) for key, value in artifacts.items() if value}
@@ -92,64 +91,6 @@ class OutputActionRunner:
         except Exception as exc:
             messagebox.showerror("校对器启动失败", f"无法打开听轴校对：{exc}", parent=self.host)
 
-    def open_subtitle_revalidation(self) -> None:
-        self.revalidate_existing_outputs(open_report=True)
-
-    def revalidate_existing_outputs(self, *, open_report: bool = True) -> Any:
-        """Scan current subtitle artifacts without touching final outputs."""
-        self.refresh_existing_outputs()
-        translated_path = self.host.last_outputs.get("translated_srt", "")
-        final_path = self.host.last_outputs.get("srt", "")
-        ass_path = self.host.last_outputs.get("ass", "")
-        source_path = self.host.last_outputs.get("source_srt", "")
-        input_path = translated_path or final_path or ass_path
-        if not input_path or not Path(input_path).is_file():
-            messagebox.showwarning(
-                "提示",
-                "没有找到可校验的字幕文件，请先完成打轴或打开已有输出。",
-                parent=self.host,
-            )
-            return None
-        if source_path and Path(source_path).resolve() == Path(input_path).resolve():
-            source_path = ""
-
-        media_path = self.host.last_outputs.get("media") or str(self.host.media_path or "")
-        if media_path:
-            review_dir = app_root() / "output" / task_base_name(media_path) / "review"
-        else:
-            review_dir = Path(input_path).resolve().parent / "review"
-        try:
-            from core.subtitle_revalidation import scan_task
-
-            result = scan_task(
-                input_path,
-                source_path=source_path or None,
-                output_dir=review_dir,
-            )
-            self.host.last_outputs["review_tsv"] = str(result.review_tsv)
-            self.host.last_outputs["review_findings"] = str(result.findings_html)
-            counts = {
-                level: sum(1 for item in result.findings if item.severity == level)
-                for level in ("P0", "P1", "P2", "P3")
-            }
-            self.host.append_log(
-                "\n🔎 [二次校验] 只读扫描完成："
-                f"{len(result.findings)} 条发现 "
-                f"(P0 {counts['P0']} / P1 {counts['P1']} / P2 {counts['P2']} / P3 {counts['P3']})。\n"
-                f"   -> 风险报告: {result.findings_html}\n"
-                f"   -> 校对表: {result.review_tsv}\n"
-                "   -> 原字幕、ASS、缓存与压制流程均未修改。\n"
-            )
-            if open_report:
-                if hasattr(os, "startfile"):
-                    os.startfile(str(result.findings_html))  # type: ignore[attr-defined]
-                else:
-                    webbrowser.open(result.findings_html.as_uri())
-            return result
-        except Exception as exc:
-            messagebox.showerror("二次校验失败", f"无法生成字幕风险报告：{exc}", parent=self.host)
-            return None
-
     def close_reviewers(self) -> None:
         for handle in self._review_handles:
             try:
@@ -157,94 +98,6 @@ class OutputActionRunner:
             except Exception:
                 pass
         self._review_handles.clear()
-
-    def apply_review_edits(self) -> None:
-        """Apply the edited 校对表 and publish a 校对版 ASS the burn step can use."""
-        from core.subtitle_revalidation import apply_review_edits
-
-        self.refresh_existing_outputs()
-        edits = self.host.last_outputs.get("review_tsv", "")
-        if not edits or not Path(edits).is_file():
-            edits = self._latest_review_table()
-        if not edits or not Path(edits).is_file():
-            messagebox.showwarning(
-                "提示",
-                "没有找到校对表。请先点“二次校验”生成，并在表格里填好 new_text 再回来。",
-                parent=self.host,
-            )
-            return
-
-        translated = self.host.last_outputs.get("translated_srt") or self.host.last_outputs.get("srt")
-        ass_path = self.host.last_outputs.get("ass")
-        source = self.host.last_outputs.get("source_srt")
-        media = self.host.last_outputs.get("media") or str(self.host.media_path or "")
-        if not media:
-            messagebox.showwarning("提示", "请先导入并处理一个媒体文件。", parent=self.host)
-            return
-        output_root = app_root() / "output" / task_base_name(media)
-        review_dir = output_root / "review"
-        subtitles_dir = output_root / "subtitles"
-
-        applied: list[str] = []
-        total = 0
-        published: Path | None = None
-        try:
-            for target, publish in ((translated, False), (ass_path, True)):
-                if not target or not Path(target).is_file():
-                    continue
-                fmt = "ass" if Path(target).suffix.lower() == ".ass" else "srt"
-                result = apply_review_edits(
-                    target,
-                    edits,
-                    output_dir=review_dir,
-                    source_path=source or None,
-                    format_hint=fmt,
-                    publish_dir=subtitles_dir if publish else None,
-                )
-                total += len(result.changes)
-                applied.append(f"{Path(target).name}: {len(result.changes)} 处")
-                if result.published_file is not None:
-                    published = result.published_file
-        except Exception as exc:
-            messagebox.showerror("应用修订失败", f"无法生成校对版：{exc}", parent=self.host)
-            return
-        if total == 0:
-            messagebox.showinfo(
-                "没有可应用的修改",
-                "校对表里还没有填 new_text。先在表格里写好要改的译文，再点一次。",
-                parent=self.host,
-            )
-            return
-
-        self.refresh_existing_outputs()
-        detail = "\n".join(f"   -> {item}" for item in applied)
-        self.host.append_log(
-            f"\n🛠️ [应用修订] 共 {total} 处修改\n{detail}\n"
-            + (f"   -> 压制将使用: {published.name}\n" if published else "")
-        )
-        messagebox.showinfo(
-            "校对版已生成",
-            f"共应用 {total} 处修改。\n\n{detail}\n\n"
-            + (f"压制会自动使用：\n{published.name}" if published else "未找到 ASS，没有生成可压制的校对版。"),
-            parent=self.host,
-        )
-
-    def _latest_review_table(self) -> str:
-        media = self.host.last_outputs.get("media") or str(self.host.media_path or "")
-        if not media:
-            return ""
-        review_dir = app_root() / "output" / task_base_name(media) / "review"
-        if not review_dir.is_dir():
-            return ""
-        tables = [
-            path
-            for path in review_dir.iterdir()
-            if path.is_file() and path.suffix.lower() == ".tsv" and "校对表" in path.stem
-        ]
-        if not tables:
-            return ""
-        tables.sort(key=lambda path: ("已编辑" in path.stem, path.stat().st_mtime), reverse=True)
-        return str(tables[0])
 
     def refresh_existing_outputs(self) -> None:
         artifacts = self._find_existing_outputs()
@@ -314,8 +167,6 @@ class OutputActionRunner:
         self.refresh_existing_outputs()
 
     def _find_existing_outputs(self) -> dict[str, str]:
-        from core.subtitle_revalidation import pick_burn_ass
-
         if not self.host.media_path:
             return {}
 
@@ -346,19 +197,19 @@ class OutputActionRunner:
         )
         source_srt = subtitles_dir / f"{base_name}_极致打轴.srt"
         translated_candidates = [path for path in srt_candidates if path.resolve() != source_srt.resolve()]
-        ass_files = (
-            [
-                path
-                for path in subtitles_dir.iterdir()
-                if path.is_file() and path.name.startswith(base_name) and path.suffix.lower() == ".ass"
-            ]
+        ass_candidates = (
+            sorted(
+                (
+                    path
+                    for path in subtitles_dir.iterdir()
+                    if path.is_file() and path.name.startswith(base_name) and path.suffix.lower() == ".ass"
+                ),
+                key=self._output_priority,
+                reverse=True,
+            )
             if subtitles_dir.exists()
             else []
         )
-        # A 校对版 is only usable while the base subtitle it was derived from is
-        # unchanged; pick_burn_ass drops the ones left over from an older render.
-        best_ass, self.ass_notes = pick_burn_ass(ass_files, self._output_priority)
-        ass_candidates = [best_ass] if best_ass else []
         log_candidates = (
             sorted(log_dir.glob("utasyncnext_error_*.txt"), key=lambda path: path.stat().st_mtime, reverse=True)
             if log_dir.exists()
