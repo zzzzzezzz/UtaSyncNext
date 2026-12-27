@@ -211,6 +211,7 @@ def _download_snapshot_from_hub(
         from huggingface_hub import snapshot_download
     except ImportError as exc:
         raise ModelDownloadError(_missing_huggingface_hub_message("在线下载模型")) from exc
+    _disable_hub_symlinks()
     return _snapshot_download(
         snapshot_download=snapshot_download,
         repo_id=repo_id,
@@ -230,6 +231,7 @@ def _preflight_from_hub(
         from huggingface_hub import snapshot_download
     except ImportError as exc:
         raise ModelDownloadError(_missing_huggingface_hub_message("预检模型下载")) from exc
+    _disable_hub_symlinks()
     try:
         with _temporary_proxy_env(proxy):
             files = snapshot_download(
@@ -493,6 +495,7 @@ def _snapshot_download(
     proxy: str | None,
 ) -> Path:
     with _temporary_proxy_env(proxy):
+        _disable_hub_symlinks()
         return Path(
             snapshot_download(
                 repo_id=repo_id,
@@ -502,6 +505,22 @@ def _snapshot_download(
                 max_workers=2,
             )
         )
+
+
+def _disable_hub_symlinks() -> None:
+    """Force HuggingFace Hub caches to copy files instead of creating symlinks.
+
+    huggingface_hub only catches PermissionError while creating snapshot
+    links, but Windows reports missing symlink privilege as WinError 1314
+    (ERROR_PRIVILEGE_NOT_HELD), which can surface as a plain OSError.  Setting
+    the official disable switch avoids the failure for standard Windows users.
+    """
+    os.environ["HF_HUB_DISABLE_SYMLINKS"] = "1"
+    try:
+        from huggingface_hub import constants as hub_constants
+    except Exception:
+        return
+    hub_constants.HF_HUB_DISABLE_SYMLINKS = True
 
 
 @contextmanager
@@ -522,7 +541,7 @@ def _temporary_proxy_env(proxy_url: str | None) -> Iterator[None]:
     # Keep large model payloads inside the configured HuggingFace cache_dir.
     # hf-xet may stage chunks in the user-level cache first, which makes our
     # Next-local progress monitor look frozen.
-    keys.extend(("HF_HUB_DISABLE_XET", "HF_HUB_DISABLE_PROGRESS_BARS"))
+    keys.extend(("HF_HUB_DISABLE_XET", "HF_HUB_DISABLE_SYMLINKS", "HF_HUB_DISABLE_PROGRESS_BARS"))
     previous = {key: os.environ.get(key) for key in keys}
     previous_stdout = sys.stdout
     previous_stderr = sys.stderr
@@ -532,6 +551,7 @@ def _temporary_proxy_env(proxy_url: str | None) -> Iterator[None]:
         # Hub's tqdm/file-download path writes to stderr even when its UI is
         # hidden, which otherwise surfaces as: NoneType has no attribute write.
         os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+        os.environ["HF_HUB_DISABLE_SYMLINKS"] = "1"
         if sys.stdout is None:
             sys.stdout = _NullWriter()
         if sys.stderr is None:

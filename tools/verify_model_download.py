@@ -28,6 +28,7 @@ from engine.model_downloader import (  # noqa: E402
     download_model,
     preflight_model_download,
 )
+from engine.cache_env import apply_next_cache_env  # noqa: E402
 from engine.model_registry import MODEL_ORDER, find_complete_snapshot, next_models_root, scan_models  # noqa: E402
 from engine.pipeline_worker import _model_roots, _prepare_engine_runtime  # noqa: E402
 
@@ -47,6 +48,7 @@ def main() -> int:
     _check_offline_contract(failures)
     _check_registry_temp_cases(failures)
     _check_direct_download_contract(failures)
+    _check_hub_symlink_policy(failures)
 
     if args.online:
         _check_online_preflight(args.model, args.source, args.endpoint, args.proxy, failures)
@@ -109,6 +111,77 @@ def _check_offline_contract(failures: list[str]) -> None:
         failures.append("Host:port proxy should normalize to http://127.0.0.1:10808.")
     if _normalize_proxy_url("http://127.0.0.1:10808/") != "http://127.0.0.1:10808":
         failures.append("Proxy normalization should trim trailing slash.")
+
+
+def _check_hub_symlink_policy(failures: list[str]) -> None:
+    """Ensure Windows accounts without symlink privileges can still download."""
+    from engine import model_downloader
+
+    previous_root = os.environ.get("UTASYNCNEXT_APP_ROOT")
+    previous_flag = os.environ.get("HF_HUB_DISABLE_SYMLINKS")
+    try:
+        with tempfile.TemporaryDirectory(prefix="utasyncnext-symlink-policy-") as tmp:
+            root = Path(tmp)
+            os.environ["UTASYNCNEXT_APP_ROOT"] = str(root)
+            values = apply_next_cache_env()
+            if values.get("HF_HUB_DISABLE_SYMLINKS") != "1":
+                failures.append("Next cache env should disable HuggingFace symlinks.")
+            if os.environ.get("HF_HUB_DISABLE_SYMLINKS") != "1":
+                failures.append("HF_HUB_DISABLE_SYMLINKS should be set in the environment.")
+
+            seen: dict[str, object] = {}
+
+            def fake_snapshot_download(*, repo_id, cache_dir, endpoint, local_files_only, max_workers):
+                seen["env"] = os.environ.get("HF_HUB_DISABLE_SYMLINKS")
+                try:
+                    from huggingface_hub import constants as hub_constants
+                except Exception:
+                    seen["constant"] = True
+                else:
+                    seen["constant"] = hub_constants.HF_HUB_DISABLE_SYMLINKS
+                target = Path(cache_dir) / "models--Systran--faster-whisper-base" / "snapshots" / "fake"
+                target.mkdir(parents=True, exist_ok=True)
+                return target
+
+            snapshot = model_downloader._snapshot_download(
+                snapshot_download=fake_snapshot_download,
+                repo_id="Systran/faster-whisper-base",
+                model_root=root / "models_faster",
+                endpoint=None,
+                proxy=None,
+            )
+            if seen.get("env") != "1":
+                failures.append("Hub snapshot download should force HF_HUB_DISABLE_SYMLINKS=1.")
+            if seen.get("constant") is not True:
+                failures.append("Hub snapshot download should force huggingface_hub to skip symlinks.")
+            if snapshot.name != "fake" or not snapshot.is_dir():
+                failures.append("Hub snapshot wrapper should return the snapshot directory.")
+
+            try:
+                from huggingface_hub import file_download
+            except Exception:
+                file_download = None
+            if file_download is not None:
+                blob = root / "blob.bin"
+                blob.write_bytes(b"symlink-free-cache")
+                pointer = root / "snapshots" / "README.md"
+                pointer.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    file_download._create_symlink(str(blob), str(pointer), new_blob=False)
+                except Exception as exc:
+                    failures.append(f"Symlink-free Hub cache copy failed: {exc}")
+                else:
+                    if pointer.is_symlink() or pointer.read_bytes() != b"symlink-free-cache":
+                        failures.append("Hub cache fallback did not copy the blob into snapshots.")
+    finally:
+        if previous_root is None:
+            os.environ.pop("UTASYNCNEXT_APP_ROOT", None)
+        else:
+            os.environ["UTASYNCNEXT_APP_ROOT"] = previous_root
+        if previous_flag is None:
+            os.environ.pop("HF_HUB_DISABLE_SYMLINKS", None)
+        else:
+            os.environ["HF_HUB_DISABLE_SYMLINKS"] = previous_flag
 
 
 def _check_registry_temp_cases(failures: list[str]) -> None:

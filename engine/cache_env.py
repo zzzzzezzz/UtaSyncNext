@@ -58,6 +58,11 @@ def apply_next_cache_env() -> dict[str, str]:
         "TRANSFORMERS_CACHE": str(hf_home / "transformers"),
         "XDG_CACHE_HOME": str(xdg_cache),
         "HF_HUB_DISABLE_XET": "1",
+        # Standard Windows accounts cannot create symlinks without Developer
+        # Mode or admin rights (WinError 1314). Keep the Hub cache layout while
+        # copying/moving files instead of linking snapshots to blobs.
+        "HF_HUB_DISABLE_SYMLINKS": "1",
+        "HF_HUB_DISABLE_SYMLINKS_WARNING": "1",
     }
     for key, value in values.items():
         os.environ[key] = value
