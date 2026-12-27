@@ -401,6 +401,8 @@ def _format_known_line(text: str) -> str | None:
         return "缓存：" + _suffix_after_bracket(text)
     if "[压制启动]" in text:
         return "压制：" + text.split("]", 1)[-1].strip()
+    if "[压制探测]" in text:
+        return "压制：" + text.split("]", 1)[-1].strip()
     if "[硬字幕成品]" in text:
         return "压制：硬字幕视频已生成：" + _suffix_after_bracket(text)
     if "[压制失败]" in text:

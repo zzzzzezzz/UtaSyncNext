@@ -129,6 +129,7 @@ def main() -> int:
     _run_script(results, "network-proxy", ["tools/smoke_network_proxy.py"])
     _run_script(results, "performance-metrics", ["tools/smoke_performance_metrics.py"])
     _run_script(results, "ffmpeg-preflight", ["tools/smoke_ffmpeg_preflight.py"])
+    _run_script(results, "ffmpeg-encoder-selection", ["tools/smoke_ffmpeg_encoder_selection.py"])
     _run_script(results, "preset-catalog", ["tools/smoke_preset_catalog.py"])
     _run_script(results, "font-preview-window", ["tools/smoke_font_preview_window.py"])
     _run_script(results, "style-workbench-preview", ["tools/smoke_style_workbench_preview.py"])

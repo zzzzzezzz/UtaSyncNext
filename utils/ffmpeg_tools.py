@@ -116,6 +116,100 @@ def ffmpeg_version_line() -> str:
     return (result.stdout or "").splitlines()[0] if result.stdout else "ffmpeg responded without output"
 
 
+EncoderSpec = tuple[str, str, list[str]]
+
+
+def _list_available_ffmpeg_encoders() -> set[str] | None:
+    """Return encoder names compiled into the active FFmpeg build."""
+    try:
+        result = safe_run(
+            [_ffmpeg_tool("ffmpeg"), "-hide_banner", "-encoders"],
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+
+    names: set[str] = set()
+    for line in (result.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2 or not parts[0]:
+            continue
+        if parts[0][0] not in {"V", "A", "S"}:
+            continue
+        names.add(parts[1])
+    return names
+
+
+def _probe_ffmpeg_encoder(codec: str, encoder_args: list[str], timeout: int = 8) -> tuple[bool, str]:
+    """Run a tiny encode to verify that an encoder can open a real session."""
+    cmd = [
+        _ffmpeg_tool("ffmpeg"),
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=640x360:r=10:d=0.2",
+        "-frames:v",
+        "2",
+        "-an",
+        "-c:v",
+        codec,
+        *encoder_args,
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        result = safe_run(cmd, timeout=timeout, capture=True)
+    except subprocess.TimeoutExpired:
+        return False, f"编码器探测超时（{timeout} 秒）"
+    except OSError as exc:
+        return False, f"无法启动 FFmpeg：{exc}"
+    if result.returncode == 0:
+        return True, ""
+    reason = _summarize_ffmpeg_failure((result.stdout or "").splitlines(), result.returncode)
+    return False, reason
+
+
+def _rank_ffmpeg_encoders(encoders: list[EncoderSpec]) -> tuple[list[EncoderSpec], list[str]]:
+    """Pick the first usable encoder, keeping the rest as real fallbacks."""
+    available = _list_available_ffmpeg_encoders()
+    failures: list[str] = []
+    failed_codecs: set[str] = set()
+    selected: EncoderSpec | None = None
+
+    for spec in encoders:
+        name, codec, args = spec
+        if available is not None and codec not in available:
+            failed_codecs.add(codec)
+            failures.append(f"{name}（FFmpeg 未包含 {codec}）")
+            continue
+        ok, reason = _probe_ffmpeg_encoder(codec, args)
+        if ok:
+            selected = spec
+            break
+        failed_codecs.add(codec)
+        failures.append(f"{name}（{reason}）")
+
+    if selected is None:
+        return [], failures
+
+    ranked: list[EncoderSpec] = [selected]
+    for spec in encoders:
+        name, codec, _ = spec
+        if codec == selected[1] or codec in failed_codecs:
+            continue
+        if available is not None and codec not in available:
+            failures.append(f"{name}（FFmpeg 未包含 {codec}）")
+            continue
+        ranked.append(spec)
+    return ranked, failures
+
+
 def probe_media_duration(media_path: str) -> float:
     result = safe_run(
         [
@@ -312,7 +406,29 @@ class FFmpegSubtitleBurner:
         expect_audio = _media_has_stream(media, "audio")
         start_time = time.monotonic()
         try:
-            for index, (encoder_name, codec, encoder_args) in enumerate(FFmpegSubtitleBurner.ENCODERS):
+            if cancel_event and cancel_event.is_set():
+                raise RuntimeError("用户取消了视频压制。")
+            if progress_cb:
+                progress_cb(0.0, "正在检测可用编码器...")
+
+            ranked_encoders, skipped_encoders = _rank_ffmpeg_encoders(FFmpegSubtitleBurner.ENCODERS)
+            if not ranked_encoders:
+                detail = "；".join(skipped_encoders) or "没有收到编码器探测结果"
+                if log_cb:
+                    log_cb(f"[压制失败] 没有可用编码器。{detail}\n")
+                raise RuntimeError(f"视频压制失败：没有可用编码器。{detail}")
+            if cancel_event and cancel_event.is_set():
+                raise RuntimeError("用户取消了视频压制。")
+
+            selected_name, selected_codec, _ = ranked_encoders[0]
+            if log_cb:
+                if selected_codec == "libx264":
+                    log_cb("[压制探测] 未检测到可用显卡编码器，已选择CPU 兼容模式。\n")
+                else:
+                    log_cb(f"[压制探测] 已选择{selected_name}。\n")
+
+            attempt_errors: list[str] = []
+            for index, (encoder_name, codec, encoder_args) in enumerate(ranked_encoders):
                 if cancel_event and cancel_event.is_set():
                     raise RuntimeError("用户取消了视频压制。")
 
@@ -412,14 +528,16 @@ class FFmpegSubtitleBurner:
 
                 if not last_error:
                     last_error = _summarize_ffmpeg_failure(output_tail, return_code)
+                attempt_errors.append(f"{encoder_name}：{last_error}")
                 work_output.unlink(missing_ok=True)
                 if log_cb:
-                    if index == len(FFmpegSubtitleBurner.ENCODERS) - 1:
+                    if index == len(ranked_encoders) - 1:
                         log_cb(f"[压制失败] {encoder_name}也未成功。原因：{last_error}\n")
                     else:
                         log_cb(f"[压制回退] {encoder_name}未成功，正在尝试下一个编码器。原因：{last_error}\n")
 
-            raise RuntimeError("视频压制失败，所有候选编码器都未成功。请导出错误日志后检查 FFmpeg 环境。")
+            detail = "；".join(attempt_errors) or "没有收到 FFmpeg 错误信息"
+            raise RuntimeError(f"视频压制失败，所有候选编码器都未成功。{detail}")
         finally:
             try:
                 work_output.unlink(missing_ok=True)
@@ -493,10 +611,45 @@ def _validate_burn_output(output_path: Path, expected_duration: float, expect_au
 
 
 def _summarize_ffmpeg_failure(lines: list[str], return_code: int) -> str:
-    for line in reversed(lines):
+    cleaned = [line.strip() for line in lines if line and line.strip()]
+    keywords = (
+        "error",
+        "failed",
+        "cannot",
+        "could not",
+        "unknown encoder",
+        "no capable",
+        "not supported",
+        "unsupported",
+        "invalid",
+        "missing",
+        "not found",
+        "session",
+    )
+    generic_prefixes = (
+        "conversion failed",
+        "task finished with error code",
+        "terminating thread with return code",
+        "could not open encoder before eof",
+        "nothing was written into output file",
+        "error while opening encoder - maybe incorrect parameters",
+    )
+    details: list[str] = []
+    generic: list[str] = []
+    for line in cleaned:
         lowered = line.lower()
-        if "error" in lowered or "failed" in lowered or "cannot" in lowered:
-            return line[-500:]
+        if not any(keyword in lowered for keyword in keywords):
+            continue
+        if any(prefix in lowered for prefix in generic_prefixes):
+            generic.append(line)
+        else:
+            details.append(line)
+    if details:
+        return details[0][-500:]
+    if generic:
+        return generic[0][-500:]
+    if cleaned:
+        return cleaned[-1][-500:]
     return f"FFmpeg 返回码 {return_code}。"
 
 
