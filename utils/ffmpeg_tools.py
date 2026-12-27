@@ -12,7 +12,8 @@ from pathlib import Path
 from threading import Event, Thread
 from typing import Callable
 
-from engine.cache_env import task_base_name
+from engine.cache_env import app_root, task_base_name
+from engine.locator import find_engine_location
 
 
 CREATE_NO_WINDOW = 0x08000000
@@ -25,17 +26,48 @@ def _escape_filter_path(path: Path) -> str:
     return f"'{escaped}'"
 
 
-def inspect_ffmpeg() -> dict[str, str | None]:
-    """Return the external FFmpeg tools visible to the current process.
+_FFMPEG_TOOL_NAMES = ("ffmpeg", "ffprobe")
 
-    This intentionally uses only ``PATH`` lookup.  It is safe to call from
-    the lightweight UI preview because it does not start FFmpeg or import any
-    engine package.
+
+def resolve_ffmpeg_tool(name: str) -> str | None:
+    """Resolve a bundled engine tool first, then fall back to ``PATH``.
+
+    Release builds keep FFmpeg and FFprobe inside the external ``.engine``
+    payload so a fresh machine does not need a separately installed FFmpeg.
     """
-    return {
-        "ffmpeg": shutil.which("ffmpeg"),
-        "ffprobe": shutil.which("ffprobe"),
-    }
+    if name not in _FFMPEG_TOOL_NAMES:
+        raise ValueError(f"Unsupported FFmpeg tool: {name}")
+
+    executable = f"{name}.exe" if sys.platform == "win32" else name
+    roots: list[Path] = []
+    try:
+        location = find_engine_location()
+        if location.root:
+            roots.append(location.root)
+    except Exception:
+        pass
+    root = app_root()
+    for fallback_root in (root / ".engine", root / ".venv"):
+        if fallback_root not in roots:
+            roots.append(fallback_root)
+
+    for engine_root in roots:
+        for candidate in (
+            engine_root / "ffmpeg" / "bin" / executable,
+            engine_root / "ffmpeg" / executable,
+        ):
+            if candidate.is_file():
+                return str(candidate.resolve())
+    return shutil.which(name)
+
+
+def inspect_ffmpeg() -> dict[str, str | None]:
+    """Return the FFmpeg tools visible to the current process."""
+    return {name: resolve_ffmpeg_tool(name) for name in _FFMPEG_TOOL_NAMES}
+
+
+def _ffmpeg_tool(name: str) -> str:
+    return resolve_ffmpeg_tool(name) or name
 
 
 def ffmpeg_status_text(paths: dict[str, str | None] | None = None) -> str:
@@ -43,7 +75,7 @@ def ffmpeg_status_text(paths: dict[str, str | None] | None = None) -> str:
     paths = paths or inspect_ffmpeg()
     missing = [name for name in ("ffmpeg", "ffprobe") if not paths.get(name)]
     if missing:
-        return f"缺少 {', '.join(missing)}（需要安装 FFmpeg 并加入 PATH）"
+        return f"缺少 {', '.join(missing)}（请重新安装 Next 引擎，或安装 FFmpeg 并加入 PATH）"
     return "ffmpeg 与 ffprobe 已就绪"
 
 
@@ -78,7 +110,7 @@ def safe_popen(cmd: list[str], capture: bool = True, below_normal: bool = True, 
 
 
 def ffmpeg_version_line() -> str:
-    result = safe_run(["ffmpeg", "-version"], timeout=10)
+    result = safe_run([_ffmpeg_tool("ffmpeg"), "-version"], timeout=10)
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg -version failed with code {result.returncode}")
     return (result.stdout or "").splitlines()[0] if result.stdout else "ffmpeg responded without output"
@@ -87,7 +119,7 @@ def ffmpeg_version_line() -> str:
 def probe_media_duration(media_path: str) -> float:
     result = safe_run(
         [
-            "ffprobe",
+            _ffmpeg_tool("ffprobe"),
             "-v",
             "error",
             "-show_entries",
@@ -124,7 +156,7 @@ class FFmpegAudioProcessor:
     @staticmethod
     def extract_audio(video_path: str, output_audio_path: str) -> str:
         cmd = [
-            "ffmpeg",
+            _ffmpeg_tool("ffmpeg"),
             "-y",
             "-i",
             video_path,
@@ -153,7 +185,7 @@ class FFmpegAudioProcessor:
             raise ValueError("Invalid audio window.")
         Path(output_audio_path).parent.mkdir(parents=True, exist_ok=True)
         cmd = [
-            "ffmpeg",
+            _ffmpeg_tool("ffmpeg"),
             "-y",
             "-ss",
             f"{start_seconds:.3f}",
@@ -183,7 +215,7 @@ class FFmpegAudioProcessor:
         os.makedirs(chunks_dir, exist_ok=True)
         chunk_pattern = str(Path(chunks_dir) / "chunk_%03d.wav")
         cmd = [
-            "ffmpeg",
+            _ffmpeg_tool("ffmpeg"),
             "-y",
             "-i",
             audio_path,
@@ -213,7 +245,7 @@ class FFmpegAudioProcessor:
                 file.write(f"file '{safe_path}'\n")
 
         cmd = [
-            "ffmpeg",
+            _ffmpeg_tool("ffmpeg"),
             "-y",
             "-f",
             "concat",
@@ -289,7 +321,7 @@ class FFmpegSubtitleBurner:
                     log_cb(f"[压制] 正在使用{encoder_name}处理视频。\n")
 
                 cmd = [
-                    "ffmpeg",
+                    _ffmpeg_tool("ffmpeg"),
                     "-y",
                     "-hide_banner",
                     "-i",
@@ -402,7 +434,7 @@ class FFmpegSubtitleBurner:
 def _media_has_stream(media_path: Path, stream_type: str) -> bool:
     result = safe_run(
         [
-            "ffprobe",
+            _ffmpeg_tool("ffprobe"),
             "-v",
             "error",
             "-select_streams",
@@ -429,7 +461,7 @@ def _validate_burn_output(output_path: Path, expected_duration: float, expect_au
         raise RuntimeError("FFmpeg 没有生成可用的视频文件。")
     result = safe_run(
         [
-            "ffprobe",
+            _ffmpeg_tool("ffprobe"),
             "-v",
             "error",
             "-show_entries",

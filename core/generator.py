@@ -75,6 +75,7 @@ class LiveSubtitleGenerator:
         self.model = None
         self.model_backend = "unloaded"
         self.cuda_fallback_used = False
+        self.demucs_cpu_fallback_used = os.environ.get("UTASYNCNEXT_FORCE_CPU_DEMUCS", "").strip() == "1"
         self.last_run_summary: dict[str, object] = {}
 
     def run(
@@ -90,6 +91,7 @@ class LiveSubtitleGenerator:
         self.cancel_event = cancel_event
         started = time.time()
         self.cuda_fallback_used = False
+        self.demucs_cpu_fallback_used = os.environ.get("UTASYNCNEXT_FORCE_CPU_DEMUCS", "").strip() == "1"
         self.last_run_summary = {
             "audio_cache_hit": False,
             "asr_backend": "unloaded",
@@ -99,6 +101,7 @@ class LiveSubtitleGenerator:
             "model_load_elapsed_seconds": 0.0,
             "transcription_elapsed_seconds": 0.0,
             "cuda_fallback_used": False,
+            "demucs_cpu_fallback_used": self.demucs_cpu_fallback_used,
             "demucs_skipped": skip_separation,
             "subtitle_density_splits": 0,
             "subtitle_density_extra_cues": 0,
@@ -151,6 +154,7 @@ class LiveSubtitleGenerator:
                     "asr_backend": self.model_backend,
                     "asr_elapsed_seconds": elapsed,
                     "cuda_fallback_used": self.cuda_fallback_used,
+                    "demucs_cpu_fallback_used": self.demucs_cpu_fallback_used,
                 }
             )
             print(f"\n⏱️ [性能报告] 音频提取与打轴总耗时: {elapsed // 60} 分 {elapsed % 60} 秒")
@@ -217,9 +221,10 @@ class LiveSubtitleGenerator:
                 vocal_chunks.append(chunk_vocal)
                 continue
 
-            cmd = self._demucs_command(segment_args, chunks_dir, chunk_file)
+            device = "cpu" if self.demucs_cpu_fallback_used else None
             for attempt in range(1, 3):
                 log_name = f"demucs_{chunk_name}_attempt_{attempt}.log"
+                cmd = self._demucs_command(segment_args, chunks_dir, chunk_file, device=device)
                 try:
                     self._run_cmd(
                         cmd,
@@ -233,7 +238,13 @@ class LiveSubtitleGenerator:
                 except Exception as exc:
                     shutil.rmtree(str(Path(chunk_vocal).parent), ignore_errors=True)
                     if attempt == 1:
-                        print(f"      -> ⚠️ 分段 {index} 处理失败，将自动重试一次。")
+                        if device is None:
+                            device = "cpu"
+                            self.demucs_cpu_fallback_used = True
+                            self.last_run_summary["demucs_cpu_fallback_used"] = True
+                            print(f"      -> ⚠️ 分段 {index} 处理失败，改用 CPU 重试一次。")
+                        else:
+                            print(f"      -> ⚠️ 分段 {index} 处理失败，将自动重试一次。")
                         time.sleep(2)
                         continue
                     raise RuntimeError(f"Demucs 在处理第 {index} 个切片时失败:\n{exc}") from exc
@@ -410,8 +421,24 @@ class LiveSubtitleGenerator:
             return 180, [], "⚖️ 启动【均衡提速】引擎，兼顾速度与稳定 (每 180 秒一段)..."
         return 60, ["--segment", "2"], "🛡️ 启动【极限防爆】引擎，物理锁死显存峰值 (每 60 秒一段)..."
 
-    def _demucs_command(self, segment_args: list[str], chunks_dir: str, chunk_file: str) -> list[str]:
-        base_args = ["-n", "htdemucs_ft", "--two-stems=vocals", *segment_args, "-o", chunks_dir, chunk_file]
+    def _demucs_command(
+        self,
+        segment_args: list[str],
+        chunks_dir: str,
+        chunk_file: str,
+        device: str | None = None,
+    ) -> list[str]:
+        device_args = ["--device", device] if device else []
+        base_args = [
+            "-n",
+            "htdemucs_ft",
+            "--two-stems=vocals",
+            *segment_args,
+            *device_args,
+            "-o",
+            chunks_dir,
+            chunk_file,
+        ]
         runner = self._demucs_runner_path()
         engine_python = self._engine_python_path()
         if runner and engine_python:

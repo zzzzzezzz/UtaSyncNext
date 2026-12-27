@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,18 +24,49 @@ def _require(condition: bool, message: str) -> None:
 
 def main() -> int:
     original_which = ffmpeg_tools.shutil.which
+    original_app_root = os.environ.get("UTASYNCNEXT_APP_ROOT")
+    original_engine_root = os.environ.get("UTASYNCNEXT_ENGINE_ROOT")
     try:
-        ffmpeg_tools.shutil.which = lambda name: f"C:/tools/{name}.exe"  # type: ignore[method-assign]
-        ready = ffmpeg_tools.inspect_ffmpeg()
-        _require(ready["ffmpeg"] and ready["ffprobe"], "both FFmpeg tools should be detected")
-        _require("已就绪" in ffmpeg_tools.ffmpeg_status_text(ready), "ready status should be user-readable")
+        with tempfile.TemporaryDirectory(prefix="utasyncnext-ffmpeg-") as raw_root:
+            root = Path(raw_root)
+            os.environ["UTASYNCNEXT_APP_ROOT"] = str(root)
+            os.environ.pop("UTASYNCNEXT_ENGINE_ROOT", None)
+            bundled = root / ".engine" / "ffmpeg" / "bin"
+            bundled.mkdir(parents=True, exist_ok=True)
+            (bundled / "ffmpeg.exe").write_bytes(b"ffmpeg")
+            (bundled / "ffprobe.exe").write_bytes(b"ffprobe")
+            ffmpeg_tools.shutil.which = lambda _name: None  # type: ignore[method-assign]
+            bundled_paths = ffmpeg_tools.inspect_ffmpeg()
+            _require(
+                Path(str(bundled_paths["ffmpeg"])) == (bundled / "ffmpeg.exe").resolve(),
+                "bundled ffmpeg should take priority over PATH",
+            )
+            _require(
+                Path(str(bundled_paths["ffprobe"])) == (bundled / "ffprobe.exe").resolve(),
+                "bundled ffprobe should take priority over PATH",
+            )
+            _require("已就绪" in ffmpeg_tools.ffmpeg_status_text(bundled_paths), "ready status should be user-readable")
 
-        ffmpeg_tools.shutil.which = lambda name: "C:/tools/ffmpeg.exe" if name == "ffmpeg" else None  # type: ignore[method-assign]
-        missing_probe = ffmpeg_tools.inspect_ffmpeg()
-        _require(missing_probe["ffmpeg"] and not missing_probe["ffprobe"], "missing ffprobe should be detected")
-        _require("ffprobe" in ffmpeg_tools.ffmpeg_status_text(missing_probe), "missing tool should be named")
+            (bundled / "ffmpeg.exe").unlink()
+            (bundled / "ffprobe.exe").unlink()
+            ffmpeg_tools.shutil.which = lambda name: f"C:/tools/{name}.exe"  # type: ignore[method-assign]
+            ready = ffmpeg_tools.inspect_ffmpeg()
+            _require(ready["ffmpeg"] and ready["ffprobe"], "PATH fallback should detect both tools")
+
+            ffmpeg_tools.shutil.which = lambda name: "C:/tools/ffmpeg.exe" if name == "ffmpeg" else None  # type: ignore[method-assign]
+            missing_probe = ffmpeg_tools.inspect_ffmpeg()
+            _require(missing_probe["ffmpeg"] and not missing_probe["ffprobe"], "missing ffprobe should be detected")
+            _require("ffprobe" in ffmpeg_tools.ffmpeg_status_text(missing_probe), "missing tool should be named")
     finally:
         ffmpeg_tools.shutil.which = original_which  # type: ignore[method-assign]
+        if original_app_root is None:
+            os.environ.pop("UTASYNCNEXT_APP_ROOT", None)
+        else:
+            os.environ["UTASYNCNEXT_APP_ROOT"] = original_app_root
+        if original_engine_root is None:
+            os.environ.pop("UTASYNCNEXT_ENGINE_ROOT", None)
+        else:
+            os.environ["UTASYNCNEXT_ENGINE_ROOT"] = original_engine_root
 
     original_engine = pipeline_worker.inspect_engine_lightweight
     original_inspect_ffmpeg = pipeline_worker.inspect_ffmpeg

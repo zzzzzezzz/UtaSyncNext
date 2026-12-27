@@ -13,6 +13,17 @@ class ProxyConfigError(ValueError):
     pass
 
 
+class CompatibleRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTP 308 for GET/HEAD as Python 3.10's urllib does not."""
+
+    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if code == 308 and req.get_method() in ("GET", "HEAD"):
+            return super().redirect_request(req, fp, 307, msg, headers, newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def normalize_proxy_url(value: object) -> str:
     proxy = str(value or "").strip().rstrip("/")
     if not proxy:
@@ -51,6 +62,7 @@ def build_urllib_opener(value: object) -> urllib.request.OpenerDirector:
     )
     handlers: list[urllib.request.BaseHandler] = [
         proxy_handler,
+        CompatibleRedirectHandler(),
         urllib.request.HTTPSHandler(context=_build_ssl_context()),
     ]
     return urllib.request.build_opener(*handlers)

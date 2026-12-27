@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import os
 import sys
 import tempfile
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
@@ -40,6 +46,7 @@ def main() -> int:
     failures: list[str] = []
     _check_offline_contract(failures)
     _check_registry_temp_cases(failures)
+    _check_direct_download_contract(failures)
 
     if args.online:
         _check_online_preflight(args.model, args.source, args.endpoint, args.proxy, failures)
@@ -136,6 +143,133 @@ def _make_complete_snapshot(root: Path, model_name: str) -> Path:
     with (snapshot / "model.bin").open("wb") as file:
         file.write(b"0" * (1024 * 1024 + 1))
     return snapshot
+
+
+def _check_direct_download_contract(failures: list[str]) -> None:
+    """Exercise the 308-aware direct snapshot downloader against local HTTP."""
+    from engine import model_downloader
+
+    revision = "a" * 40
+    model_bytes = (b"model-block-" * 100_000) + b"tail"
+    files = {
+        "config.json": b'{"model": "fixture"}\n',
+        "tokenizer.json": b'{"version": "fixture"}\n',
+        "model.bin": model_bytes,
+    }
+    payload = {
+        "sha": revision,
+        "siblings": [
+            {"rfilename": name, "size": len(data)} for name, data in files.items()
+        ],
+    }
+    payload["siblings"][2]["lfs"] = {
+        "size": len(model_bytes),
+        "sha256": hashlib.sha256(model_bytes).hexdigest(),
+    }
+    ranges: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args) -> None:
+            return None
+
+        def do_GET(self) -> None:  # noqa: N802
+            parts = urllib.parse.urlsplit(self.path)
+            port = self.server.server_address[1]
+            if parts.path == "/mirror/api/models/Systran/faster-whisper-base":
+                self.send_response(308)
+                self.send_header(
+                    "Location",
+                    f"http://127.0.0.1:{port}/api/models/Systran/faster-whisper-base?blobs=true",
+                )
+                self.end_headers()
+                return
+            if parts.path == "/api/models/Systran/faster-whisper-base":
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            prefix = f"/mirror/Systran/faster-whisper-base/resolve/{revision}/"
+            if parts.path.startswith(prefix):
+                name = urllib.parse.unquote(parts.path[len(prefix) :])
+                data = files.get(name)
+                if data is None:
+                    self.send_error(404)
+                    return
+                range_header = self.headers.get("Range")
+                if range_header:
+                    ranges.append(range_header)
+                    start = int(range_header.split("=", 1)[1].split("-", 1)[0])
+                    body = data[start:]
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+                else:
+                    body = data
+                    self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_error(404)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    previous_root = os.environ.get("UTASYNCNEXT_APP_ROOT")
+    proxy_keys = ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"]
+    previous_proxy = {key: os.environ.get(key) for key in proxy_keys}
+    try:
+        with tempfile.TemporaryDirectory(prefix="utasyncnext-direct-model-") as tmp:
+            root = Path(tmp)
+            os.environ["UTASYNCNEXT_APP_ROOT"] = str(root)
+            for key in proxy_keys:
+                os.environ.pop(key, None)
+            snapshot_part = (
+                root
+                / "models_faster"
+                / "models--Systran--faster-whisper-base"
+                / "snapshots"
+                / revision
+                / "model.bin.part"
+            )
+            snapshot_part.parent.mkdir(parents=True, exist_ok=True)
+            snapshot_part.write_bytes(model_bytes[:700_000])
+            progress: list[str] = []
+            endpoint = f"http://127.0.0.1:{server.server_address[1]}/mirror"
+            snapshot = download_model(
+                "base",
+                source_name=SOURCE_CUSTOM,
+                custom_endpoint=endpoint,
+                progress_cb=progress.append,
+            )
+            if (snapshot / "model.bin").read_bytes() != model_bytes:
+                failures.append("Direct model downloader produced a different model.bin.")
+            if not ranges:
+                failures.append("Direct model downloader did not resume the existing .part file.")
+            if find_complete_snapshot("base", root / "models_faster") != snapshot:
+                failures.append("Direct model downloader cache layout is not recognized as complete.")
+            if not any("下载完成" in item for item in progress):
+                failures.append("Direct model downloader did not report completion.")
+            meta = model_downloader._parse_remote_snapshot(payload)
+            if meta.revision != revision or len(meta.siblings) != 3:
+                failures.append("Remote snapshot metadata parser returned unexpected values.")
+    except Exception as exc:
+        failures.append(f"Direct model downloader contract failed: {exc}")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        if previous_root is None:
+            os.environ.pop("UTASYNCNEXT_APP_ROOT", None)
+        else:
+            os.environ["UTASYNCNEXT_APP_ROOT"] = previous_root
+        for key, value in previous_proxy.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def _check_online_preflight(model: str, source: str, endpoint: str, proxy: str, failures: list[str]) -> None:

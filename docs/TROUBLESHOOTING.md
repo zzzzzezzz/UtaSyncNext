@@ -65,7 +65,7 @@ ffmpeg -version
 ffprobe -version
 ```
 
-如果 `where.exe` 没有结果，请安装 FFmpeg 并把其 `bin` 目录加入启动 UtaSyncNext 的进程 `PATH`。仅在另一个终端改 PATH 不会改变已经运行的 GUI 进程。
+发布版的 FFmpeg/FFprobe 随外置引擎安装到 `.engine\ffmpeg\bin`，程序会优先使用它；`where.exe` 只是在检查系统 `PATH` 兜底。如果提示“Next 引擎缺少 FFmpeg”，请在“引擎与模型管理”点击“修复/更新引擎”补齐内置 FFmpeg。仅在另一个终端改 PATH 不会改变已经运行的 GUI 进程。
 
 ### 双击后没有任何反应
 

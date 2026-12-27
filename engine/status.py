@@ -39,6 +39,23 @@ def inspect_engine_lightweight() -> LightweightEngineStatus:
             accelerator=accelerator,
         )
 
+    from utils.ffmpeg_tools import inspect_ffmpeg
+
+    ffmpeg_paths = inspect_ffmpeg()
+    missing_tools = [name for name in ("ffmpeg", "ffprobe") if not ffmpeg_paths.get(name)]
+    if missing_tools:
+        return LightweightEngineStatus(
+            label="Next 引擎缺少 FFmpeg",
+            detail=(
+                f"{location.source_label}: {location.root} 缺少 {'、'.join(missing_tools)}；"
+                "请打开“引擎与模型管理”点击“修复/更新引擎”补齐内置 FFmpeg，"
+                "或安装 FFmpeg 并加入 PATH。"
+            ),
+            ready=False,
+            runtime=runtime,
+            accelerator=accelerator,
+        )
+
     scripts_note = "Scripts 已找到" if location.scripts else "Scripts 缺失"
     legacy_note = "，旧环境兼容模式" if location.is_legacy else ""
     return LightweightEngineStatus(

@@ -20,6 +20,17 @@ DEFAULT_MANIFEST_URL = (
     "utasyncnext-engine-manifest.json"
 )
 
+REQUIRED_ENGINE_FILES = (
+    "Scripts/python.exe",
+    "Lib/site-packages/torch/__init__.py",
+    "Lib/site-packages/faster_whisper/__init__.py",
+    "Lib/site-packages/demucs/__init__.py",
+    "python-runtime/python.exe",
+    "python-runtime/python._pth",
+    "ffmpeg/bin/ffmpeg.exe",
+    "ffmpeg/bin/ffprobe.exe",
+)
+
 
 class EngineInstallError(RuntimeError):
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
@@ -120,7 +131,7 @@ def install_engine(
         completed = 0
         for index, asset in enumerate(manifest.assets, start=1):
             archive = download_root / asset.name
-            _download_asset(
+            reused = _download_asset(
                 asset,
                 archive,
                 progress_cb,
@@ -134,16 +145,20 @@ def install_engine(
             _extract_archive(archive, install_root)
             completed += asset.size or archive.stat().st_size
             if progress_cb:
-                progress_cb(f"已校验引擎分卷 {index}/{len(manifest.assets)}：{asset.name}", _ratio(completed, total))
+                action = "复用" if reused else "已校验"
+                progress_cb(
+                    f"{action}引擎分卷 {index}/{len(manifest.assets)}：{asset.name}",
+                    _ratio(completed, total),
+                )
             downloaded.append(archive)
 
         if not (install_root / "Scripts").exists() or not (install_root / "Lib" / "site-packages").exists():
             raise EngineInstallError("引擎包解压完成，但目录结构不完整。")
-        portable_root = install_root / "python-runtime"
-        if portable_root.exists() and not (
-            (portable_root / "python.exe").is_file() and (portable_root / "python._pth").is_file()
-        ):
-            raise EngineInstallError("引擎包包含便携 Python 目录，但运行时文件不完整。")
+        missing_files = [relative for relative in REQUIRED_ENGINE_FILES if not (install_root / relative).is_file()]
+        if missing_files:
+            raise EngineInstallError(
+                "引擎包解压完成，但缺少运行必需文件：" + ", ".join(missing_files)
+            )
 
         if backup_root.exists():
             shutil.rmtree(backup_root)
@@ -174,11 +189,38 @@ def _download_asset(
     index: int,
     count: int,
     proxy_url: str = "",
-) -> None:
+) -> bool:
+    """Download one asset, reusing an already verified cached ZIP when possible.
+
+    Returns ``True`` when the cached archive was reused without network I/O.
+    """
     if not _safe_asset_name(asset.name):
         raise EngineInstallError(f"引擎资产文件名无效：{asset.name}")
+    if destination.is_file():
+        if _matches_asset(destination, asset):
+            if progress_cb:
+                progress_cb(
+                    f"复用已校验的引擎分卷 {index}/{count}：{asset.name}",
+                    _ratio(completed + (asset.size or destination.stat().st_size), total),
+                )
+            return True
+        destination.unlink(missing_ok=True)
+
     partial = destination.with_suffix(destination.suffix + ".part")
+    if partial.is_file() and asset.size is not None and partial.stat().st_size == asset.size:
+        if _matches_asset(partial, asset):
+            partial.replace(destination)
+            if progress_cb:
+                progress_cb(
+                    f"复用已下载完成的引擎分卷 {index}/{count}：{asset.name}",
+                    _ratio(completed + asset.size, total),
+                )
+            return True
+        partial.unlink(missing_ok=True)
     existing = partial.stat().st_size if partial.exists() else 0
+    if asset.size is not None and existing > asset.size:
+        partial.unlink(missing_ok=True)
+        existing = 0
     headers = {"User-Agent": "UtaSyncNext/engine-installer"}
     if existing:
         headers["Range"] = f"bytes={existing}-"
@@ -204,6 +246,7 @@ def _download_asset(
                             _ratio(completed + written, total),
                         )
         partial.replace(destination)
+        return False
     except Exception as exc:
         raise EngineInstallError(f"下载引擎资产失败：{asset.name}：{exc}") from exc
 
@@ -222,6 +265,18 @@ def _verify_sha256(path: Path, expected: str) -> None:
     actual = digest.hexdigest().lower()
     if actual != expected.lower():
         raise EngineInstallError(f"引擎资产校验失败：{path.name}（期望 {expected}，实际 {actual}）")
+
+
+def _matches_asset(path: Path, asset: EngineAsset) -> bool:
+    try:
+        if not path.is_file():
+            return False
+        if asset.size is not None and path.stat().st_size != asset.size:
+            return False
+        _verify_sha256(path, asset.sha256)
+        return True
+    except (EngineInstallError, OSError):
+        return False
 
 
 def _extract_archive(archive: Path, destination: Path) -> None:

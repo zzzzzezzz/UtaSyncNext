@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from core.ass_config import FOLLOW_PRESET
-from utils.ffmpeg_tools import safe_run
+from utils.ffmpeg_tools import resolve_ffmpeg_tool, safe_run
 
 
 # A font size the operator picked by hand outranks the safe-area ceiling, but the
@@ -456,7 +456,7 @@ def _probe_video_size(media_path: str | None) -> tuple[int, int]:
     try:
         result = safe_run(
             [
-                "ffprobe",
+                resolve_ffmpeg_tool("ffprobe") or "ffprobe",
                 "-v",
                 "error",
                 "-select_streams",

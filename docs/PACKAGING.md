@@ -26,7 +26,7 @@ powershell -ExecutionPolicy Bypass -File tools\link_dist_runtime.ps1
 ## 发布前检查
 
 1. `check_launcher_boundary.py` 和 `check_packaging_size.py` 通过。
-2. Launcher 冷启动不加载重 AI 库，外部 FFmpeg 仍由用户安装并加入 PATH。
+2. Launcher 冷启动不加载重 AI 库；FFmpeg/FFprobe 由引擎分卷安装到 `.engine\ffmpeg`，系统 `PATH` 仅作兜底。
 3. `.engine` 已按 `requirements-engine.txt` 准备，模型 snapshot 已通过完整性检查。
 4. `user_settings.json`、API Key、媒体、日志、`output`、`.cache` 不进入发布包。注意 `dist\UtaSyncNext` 是本机运行目录，里面保留着你自己的 `user_settings.json`（含明文 API Key）、`output`、`.cache` 和 `performance`；要发给别人时只打包 `UtaSyncNext.exe` 和 `_internal`，或者先把这些运行文件删掉再压缩。
 5. 运行 `check_no_secrets.py` 和 `v3_guard.py verify`。
@@ -52,7 +52,7 @@ Launcher 本身不是完整离线安装包；没有外置引擎或模型时，UI
    因为它们分别依赖本机引擎和未入库的 `fonts/`，这是预期结果，不是回归。
 5. 决定是否随仓库分发 `fonts/` 里的字体。思源黑体 CN/JP、霞鹜文楷、M PLUS 1p、Zen Kaku Gothic New
    都是 SIL OFL 许可，随仓库分发需要一并提供各自的许可文本；不分发则接受新克隆回退到 Windows 自带字体。
-6. 分发打包产物时用 `tools\package_launcher.ps1 -Clean`。发布“到手即用”版本时，把经过瘦身并带便携 Python 运行时的 `.engine` 分卷上传到 R2，把包含 R2 URL 的 `utasyncnext-engine-manifest.json` 和基础 ZIP 上传到 GitHub Release；模型仍作为首次启动后的按需下载项，不随包分发。面向使用者的发布清单见 [`docs/DISTRIBUTION.md`](DISTRIBUTION.md)。
+6. 分发打包产物时用 `tools\package_launcher.ps1 -Clean`。发布“到手即用”版本时，把经过瘦身并带便携 Python 运行时的 `.engine` 分卷上传到 R2，把包含 URL 的 `utasyncnext-engine-manifest.json` 和基础 ZIP 上传到 GitHub Release，并把 `utasyncnext-engine-ffmpeg.zip` 作为 Release 附件上传；模型仍作为首次启动后的按需下载项，不随包分发。上传前先跑 `tools\verify_release_bundle.py` 核对基础包、清单、全部分卷目录与 FFmpeg/CUDA 运行库。面向使用者的发布清单见 [`docs/DISTRIBUTION.md`](DISTRIBUTION.md)。
 
 ## 引擎清单和首次安装
 

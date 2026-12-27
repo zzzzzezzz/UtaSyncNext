@@ -456,9 +456,11 @@ def _check_demucs_chunk_resume() -> str:
         write_wav(cached_vocal)
 
         calls: list[str] = []
+        commands: list[list[str]] = []
 
         def fake_run(cmd: list[str], task_name: str | None = None, log_name: str | None = None) -> int:
             calls.append(str(log_name or ""))
+            commands.append(cmd)
             if len(calls) == 1:
                 raise RuntimeError("simulated transient Demucs crash")
             write_wav(retried_vocal)
@@ -472,30 +474,26 @@ def _check_demucs_chunk_resume() -> str:
         original_segment = FFmpegAudioProcessor.segment_audio
         original_concat = FFmpegAudioProcessor.concat_audio
         original_run = generator._run_cmd
-        original_command = generator._demucs_command
         try:
             FFmpegAudioProcessor.segment_audio = staticmethod(
                 lambda audio_path, output_dir, chunk_length: [str(chunk_a), str(chunk_b)]
             )
             FFmpegAudioProcessor.concat_audio = staticmethod(fake_concat)
             generator._run_cmd = fake_run  # type: ignore[method-assign]
-            generator._demucs_command = lambda segment_args, output_dir, chunk_file: [  # type: ignore[method-assign]
-                "demucs-test",
-                chunk_file,
-            ]
             result = generator.isolate_vocals(skip=False, hardware_mode="low")
         finally:
             FFmpegAudioProcessor.segment_audio = original_segment
             FFmpegAudioProcessor.concat_audio = original_concat
             generator._run_cmd = original_run  # type: ignore[method-assign]
-            generator._demucs_command = original_command  # type: ignore[method-assign]
 
         if result != generator.final_vocal_path or not generator._is_valid_wav_cache(result):
             raise AssertionError("resumed Demucs chunks should produce a valid final vocal cache")
         if calls != ["demucs_chunk_001_attempt_1.log", "demucs_chunk_001_attempt_2.log"]:
             raise AssertionError(f"failed Demucs chunk should retry once with separate logs: {calls}")
+        if "--device" not in commands[1] or commands[1][commands[1].index("--device") + 1] != "cpu":
+            raise AssertionError(f"Demucs retry did not force CPU: {commands[1]}")
 
-    return "completed chunks are reused and a failed chunk retries once with separate logs"
+    return "completed chunks are reused and a failed Demucs chunk retries once on CPU with separate logs"
 
 
 def _check_demucs_setting_policy() -> str:

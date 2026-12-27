@@ -23,7 +23,13 @@ def main() -> None:
         archive = root / "engine-part-1.zip"
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
             zipped.writestr("Scripts/python.exe", b"fake-python")
+            zipped.writestr("Lib/site-packages/torch/__init__.py", b"__version__ = 'test'\n")
             zipped.writestr("Lib/site-packages/faster_whisper/__init__.py", b"__version__ = 'test'\n")
+            zipped.writestr("Lib/site-packages/demucs/__init__.py", b"__version__ = 'test'\n")
+            zipped.writestr("python-runtime/python.exe", b"portable-python")
+            zipped.writestr("python-runtime/python._pth", b".\nLib\nDLLs\n")
+            zipped.writestr("ffmpeg/bin/ffmpeg.exe", b"ffmpeg")
+            zipped.writestr("ffmpeg/bin/ffprobe.exe", b"ffprobe")
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         manifest_path = root / "manifest.json"
         manifest_path.write_text(
@@ -66,6 +72,20 @@ def main() -> None:
             installed = root / ".engine"
             assert (installed / "Scripts" / "python.exe").read_bytes() == b"fake-python"
             assert (installed / "Lib" / "site-packages" / "faster_whisper" / "__init__.py").exists()
+            assert (installed / "ffmpeg" / "bin" / "ffmpeg.exe").exists()
+
+            original_open_url = runtime_installer._open_url
+
+            def reject_network(*_args, **_kwargs):
+                raise AssertionError("verified cached engine archive should be reused without network")
+
+            runtime_installer._open_url = reject_network  # type: ignore[assignment]
+            try:
+                install_engine(manifest, target_root=root / ".engine-reused")
+            finally:
+                runtime_installer._open_url = original_open_url  # type: ignore[assignment]
+            assert (root / ".engine-reused" / "ffmpeg" / "bin" / "ffprobe.exe").is_file()
+            (root / ".cache" / "engine_downloads" / archive.name).unlink()
             runtime_installer.build_urllib_opener = capture_proxy
             proxied_manifest = fetch_manifest(manifest_path.as_uri(), proxy_url="10808")
             assert proxied_manifest.version == "smoke"
