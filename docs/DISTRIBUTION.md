@@ -6,7 +6,7 @@ UtaSyncNext 的发布包分成两层：GitHub 上的轻量启动器和首次运�
 
 GitHub Release 应包含这些文件：
 
-- `UtaSyncNext-basic-v0.1.10.zip`：解压后即可启动的基础包。
+- `UtaSyncNext-basic-v0.1.11.zip`：解压后即可启动的基础包。
 - `utasyncnext-engine-manifest.json`：安装器读取的 SHA256 清单。
 - `utasyncnext-engine-ffmpeg.zip`：内置 FFmpeg/FFprobe 分卷（GPLv3 构建，附 `ffmpeg/LICENSE.txt` 与 `ffmpeg/SOURCE.txt`）。
 
@@ -20,13 +20,13 @@ R2 桶默认是私有的。长期发布应绑定自定义域名；`r2.dev` 只�
 
 v0.1.3 的 3 个分卷直接放在桶根目录，清单里也使用根路径 URL；重新生成清单时不要再加 `utasyncnext/v0.1.3` 前缀，否则下载会返回 404。新版本建议给 `tools\upload_r2_engine_assets.py --prefix utasyncnext/vX.Y.Z` 和 `tools\build_engine_manifest.py --base-url ...` 使用同一个前缀。
 
-`release/utasyncnext-engine-manifest.json` 保存的是 v0.1.9 实际生效、并在 v0.1.10 继续复用的清单副本（1212 bytes，SHA256 `F83DF2F9742A78CE0817FEBCEC3557566AF87E7999A6ED03EFBA70D9442F73EB`，共 4 个资产）。其中 3 个引擎分卷继续复用 R2 根路径，第 4 个 `utasyncnext-engine-ffmpeg.zip` 指向 GitHub Release `v0.1.9` 附件。发新 Release 时如果引擎分卷没有变化，直接把这个文件作为附件上传即可；分卷重打包后必须重新生成清单并更新该副本。
+`release/utasyncnext-engine-manifest.json` 保存的是 v0.1.9 实际生效、并在 v0.1.10 / v0.1.11 继续复用的清单副本（1212 bytes，SHA256 `F83DF2F9742A78CE0817FEBCEC3557566AF87E7999A6ED03EFBA70D9442F73EB`，共 4 个资产）。其中 3 个引擎分卷继续复用 R2 根路径，第 4 个 `utasyncnext-engine-ffmpeg.zip` 指向 GitHub Release `v0.1.9` 附件。发新 Release 时如果引擎分卷没有变化，直接把这个文件作为附件上传即可；分卷重打包后必须重新生成清单并更新该副本。
 
 ## 新电脑的使用顺序
 
 1. 下载并解压基础包，启动 `UtaSyncNext.exe`。
 2. 打开“引擎与模型管理”。如果使用代理，在“代理”中填端口号（例如 `10808`）或完整地址。
-3. 等待“引擎资源可用”，点击“安装/修复引擎”。安装器会显示总量、逐卷进度，并在校验失败时保留可继续的临时下载。
+3. 等待“引擎资源可用”，点击“安装/修复引擎”。安装器会显示总量、逐卷进度，下载中断时自动续传；校验失败时会自动清理损坏文件并从头重下。
 4. 安装完成后重启软件，再选择需要的 Faster-Whisper 模型并下载。模型按需下载，不随 Release 强制安装。
 5. 如果要处理唱歌视频，在“引擎与模型管理”里找到“人声分离权重”，点击“下载/准备权重”。它会把 `htdemucs_ft` 的 4 个权重下载到当前软件的 `.cache/torch/hub/checkpoints/`，支持代理和中断后继续；访谈/播客可以跳过这一步。
 6. 引擎分卷自带 FFmpeg/FFprobe（安装到 `.engine\ffmpeg\bin`），程序优先使用内置版本，系统 `PATH` 仅作兜底；旧引擎缺少内置 FFmpeg 时，在“引擎与模型管理”点击“修复/更新引擎”即可补齐。

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import shutil
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -30,6 +32,10 @@ REQUIRED_ENGINE_FILES = (
     "ffmpeg/bin/ffmpeg.exe",
     "ffmpeg/bin/ffprobe.exe",
 )
+
+_DOWNLOAD_ATTEMPTS = 3
+_CHECKSUM_ATTEMPTS = 2
+_RETRY_DELAY_SECONDS = 1.0
 
 
 class EngineInstallError(RuntimeError):
@@ -131,7 +137,7 @@ def install_engine(
         completed = 0
         for index, asset in enumerate(manifest.assets, start=1):
             archive = download_root / asset.name
-            reused = _download_asset(
+            reused = _download_verified_asset(
                 asset,
                 archive,
                 progress_cb,
@@ -141,7 +147,6 @@ def install_engine(
                 len(manifest.assets),
                 proxy_url=proxy_url,
             )
-            _verify_sha256(archive, asset.sha256)
             _extract_archive(archive, install_root)
             completed += asset.size or archive.stat().st_size
             if progress_cb:
@@ -180,6 +185,42 @@ def install_engine(
         raise EngineInstallError(f"引擎安装失败：{exc}") from exc
 
 
+def _download_verified_asset(
+    asset: EngineAsset,
+    archive: Path,
+    progress_cb: Callable[[str, float], None] | None,
+    completed: int,
+    total: int | None,
+    index: int,
+    count: int,
+    proxy_url: str = "",
+) -> bool:
+    for attempt in range(1, _CHECKSUM_ATTEMPTS + 1):
+        reused = _download_asset(
+            asset, archive, progress_cb, completed, total, index, count, proxy_url=proxy_url
+        )
+        if reused:
+            return True
+        try:
+            _verify_sha256(archive, asset.sha256)
+            return False
+        except EngineInstallError as exc:
+            archive.unlink(missing_ok=True)
+            _partial_path(archive).unlink(missing_ok=True)
+            if attempt >= _CHECKSUM_ATTEMPTS:
+                raise EngineInstallError(
+                    f"{exc}。已自动清理损坏文件并重新下载 {attempt - 1} 次仍未通过校验，"
+                    "请切换网络或代理后重试。"
+                ) from exc
+            if progress_cb:
+                progress_cb(
+                    f"引擎分卷校验未通过，已清理损坏文件，正在重新下载（{attempt + 1}/{_CHECKSUM_ATTEMPTS}）：{asset.name}",
+                    _ratio(completed, total),
+                )
+            _sleep_before_retry(attempt)
+    raise AssertionError("unreachable")
+
+
 def _download_asset(
     asset: EngineAsset,
     destination: Path,
@@ -206,7 +247,7 @@ def _download_asset(
             return True
         destination.unlink(missing_ok=True)
 
-    partial = destination.with_suffix(destination.suffix + ".part")
+    partial = _partial_path(destination)
     if partial.is_file() and asset.size is not None and partial.stat().st_size == asset.size:
         if _matches_asset(partial, asset):
             partial.replace(destination)
@@ -217,38 +258,118 @@ def _download_asset(
                 )
             return True
         partial.unlink(missing_ok=True)
-    existing = partial.stat().st_size if partial.exists() else 0
-    if asset.size is not None and existing > asset.size:
-        partial.unlink(missing_ok=True)
-        existing = 0
-    headers = {"User-Agent": "UtaSyncNext/engine-installer"}
-    if existing:
-        headers["Range"] = f"bytes={existing}-"
-    request = urllib.request.Request(asset.url, headers=headers)
-    try:
-        with _open_url(request, timeout=60, proxy_url=proxy_url) as response:
-            status = getattr(response, "status", None)
-            if existing and status != 206:
-                existing = 0
+
+    for attempt in range(1, _DOWNLOAD_ATTEMPTS + 1):
+        existing = partial.stat().st_size if partial.exists() else 0
+        if asset.size is not None and existing > asset.size:
+            partial.unlink(missing_ok=True)
+            existing = 0
+        headers = {"User-Agent": "UtaSyncNext/engine-installer"}
+        if existing:
+            headers["Range"] = f"bytes={existing}-"
+        request = urllib.request.Request(asset.url, headers=headers)
+        try:
+            with _open_url(request, timeout=60, proxy_url=proxy_url) as response:
+                status = getattr(response, "status", None)
+                if existing and status != 206:
+                    existing = 0
+                    partial.unlink(missing_ok=True)
+                elif existing:
+                    content_range = response.headers.get("Content-Range") or ""
+                    if not _content_range_matches(content_range, existing, asset.size):
+                        partial.unlink(missing_ok=True)
+                        raise EngineInstallError(f"续传位置不一致：{asset.name}")
+                mode = "ab" if existing else "wb"
+                written = existing
+                with partial.open(mode) as handle:
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        handle.write(chunk)
+                        written += len(chunk)
+                        if progress_cb:
+                            progress_cb(
+                                f"下载引擎分卷 {index}/{count}：{asset.name} ({written / 1024 / 1024:.0f} MB)",
+                                _ratio(completed + written, total),
+                            )
+            if asset.size is not None and written != asset.size:
+                raise EngineInstallError(
+                    f"下载不完整：{asset.name}（{written} / {asset.size} 字节）"
+                )
+            partial.replace(destination)
+            return False
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416 and partial.exists():
                 partial.unlink(missing_ok=True)
-            mode = "ab" if existing else "wb"
-            written = existing
-            with partial.open(mode) as handle:
-                while True:
-                    chunk = response.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    handle.write(chunk)
-                    written += len(chunk)
-                    if progress_cb:
-                        progress_cb(
-                            f"下载引擎分卷 {index}/{count}：{asset.name} ({written / 1024 / 1024:.0f} MB)",
-                            _ratio(completed + written, total),
-                        )
-        partial.replace(destination)
+            if 400 <= exc.code < 500 and exc.code not in {408, 416, 429}:
+                raise EngineInstallError(f"下载引擎资产失败：{asset.name}：{exc}") from exc
+            if attempt >= _DOWNLOAD_ATTEMPTS:
+                raise EngineInstallError(f"下载引擎资产失败：{asset.name}：{exc}") from exc
+            _notify_download_retry(asset, partial, progress_cb, completed, total, attempt)
+            _sleep_before_retry(attempt)
+        except EngineInstallError:
+            if attempt >= _DOWNLOAD_ATTEMPTS:
+                raise
+            _notify_download_retry(asset, partial, progress_cb, completed, total, attempt)
+            _sleep_before_retry(attempt)
+        except (OSError, http.client.HTTPException) as exc:
+            if attempt >= _DOWNLOAD_ATTEMPTS:
+                raise EngineInstallError(f"下载引擎资产失败：{asset.name}：{exc}") from exc
+            _notify_download_retry(asset, partial, progress_cb, completed, total, attempt)
+            _sleep_before_retry(attempt)
+    raise AssertionError("unreachable")
+
+
+def _partial_path(destination: Path) -> Path:
+    return destination.with_suffix(destination.suffix + ".part")
+
+
+def _content_range_matches(value: str, start: int, expected_size: int | None) -> bool:
+    text = str(value or "").strip()
+    if not text.lower().startswith("bytes ") or "/" not in text:
         return False
-    except Exception as exc:
-        raise EngineInstallError(f"下载引擎资产失败：{asset.name}：{exc}") from exc
+    bounds, total_text = text[6:].strip().split("/", 1)
+    if "-" not in bounds:
+        return False
+    start_text, end_text = bounds.split("-", 1)
+    try:
+        actual_start = int(start_text)
+        actual_end = int(end_text)
+        total = None if total_text.strip() == "*" else int(total_text)
+    except ValueError:
+        return False
+    if actual_start != start or actual_end < actual_start:
+        return False
+    if total is not None:
+        if expected_size is not None and total != expected_size:
+            return False
+        if actual_end >= total:
+            return False
+    return True
+
+
+def _notify_download_retry(
+    asset: EngineAsset,
+    partial: Path,
+    progress_cb: Callable[[str, float], None] | None,
+    completed: int,
+    total: int | None,
+    attempt: int,
+) -> None:
+    if not progress_cb:
+        return
+    retained = partial.stat().st_size if partial.exists() else 0
+    progress_cb(
+        f"下载未完成，正在续传（{attempt + 1}/{_DOWNLOAD_ATTEMPTS}）：{asset.name}",
+        _ratio(completed + retained, total),
+    )
+
+
+def _sleep_before_retry(attempt: int) -> None:
+    delay = _RETRY_DELAY_SECONDS * attempt
+    if delay > 0:
+        time.sleep(delay)
 
 
 def _open_url(request: urllib.request.Request, *, timeout: int, proxy_url: str = ""):
